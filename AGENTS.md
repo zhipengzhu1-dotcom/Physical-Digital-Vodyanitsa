@@ -27,7 +27,7 @@ Run the cheapest tier that covers the change. Run every tier before calling a mi
 
 | Command | Covers | GPU | Budget |
 | :--- | :--- | :--- | :--- |
-| `uv run verify fast` | ruff, pyright, import-linter, unit + property + invariant tests, `SourceAsset` manifest, `StackPin` check, static `PhysicsProxySpec` validation | no | under 60 s |
+| `uv run verify fast` | ruff, pyright, import-linter, unit + property + invariant tests, `SourceAsset` manifest (from M1), `StackPin` check, static `PhysicsProxySpec` validation (from M2) | no | under 60 s |
 | `uv run verify sim` | `SmokeTest` on the built `PhysicsProxy` | yes | minutes |
 | `uv run verify train` | fixed-seed short training run, peak VRAM and speed recorded against the baseline | yes | about 10 min |
 | `uv run verify all` | everything above, then `Rollout`, `Bake`, the 10 s render and the report | yes | long |
@@ -55,7 +55,6 @@ Paths:
 - Use the Isaac Lab 3.0 API only. Most public examples are 2.x and wrong here:
   - Quaternions are XYZW. Identity is `(0, 0, 0, 1)`.
   - `.data.*` returns a `ProxyArray`. Take `.torch` or `.warp` explicitly.
-  - `--viz ...` replaces `--headless`.
   - 2.x `write_*_to_sim` methods and 2.x config class names: see `tests/invariants/test_isaaclab_api.py` and the ruff `banned-api` table in `pyproject.toml`.
 - Inside `core`: metres, kilograms, seconds, radians, Z-up, XYZW. Convert once, at the boundary, through the typed helpers in `core/units.py`.
 - Known boundary traps: Blender quaternions are WXYZ. UsdPhysics joint limits are in degrees. PMX is Y-up in non-metric units. The Isaac Lab MotionLoader `.npz` was documented as WXYZ in 2.x, so confirm it for 3.0 before writing a clip.
