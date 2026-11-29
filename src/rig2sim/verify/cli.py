@@ -7,6 +7,12 @@ from rig2sim.verify.fast import run_fast
 from rig2sim.verify.train import DEFAULT_NUM_ENVS, TASKS, run_train
 
 
+def _reason(text: str) -> str:
+    if not text.strip():
+        raise argparse.ArgumentTypeError("say why the baseline starts again")
+    return text.strip()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="verify", description="Run one verification tier.")
     tiers = parser.add_subparsers(dest="tier", required=True)
@@ -23,8 +29,9 @@ def main() -> None:
     train.add_argument("--num-envs", type=int, default=DEFAULT_NUM_ENVS)
     train.add_argument(
         "--rebaseline",
-        action="store_true",
-        help="Make this run the new baseline for its task, env count and GPU, if it passes.",
+        metavar="REASON",
+        type=_reason,
+        help="Start the speed baseline again from this run. The reason is kept in the PerfRecord.",
     )
     train.add_argument(
         "--clip",
@@ -39,7 +46,7 @@ def main() -> None:
         run_train(
             task=arguments.task,
             num_envs=arguments.num_envs,
-            rebaseline=arguments.rebaseline,
+            rebaseline_reason=arguments.rebaseline,
             clip=arguments.clip,
         )
     )

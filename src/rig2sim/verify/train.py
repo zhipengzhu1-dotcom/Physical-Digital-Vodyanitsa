@@ -11,9 +11,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rig2sim.core.export import ExportedPolicySpec
-from rig2sim.core.perf import PerfRecord, append_record, find_baseline, judge, load_history
+from rig2sim.core.perf import (
+    PerfRecord,
+    append_record,
+    baseline_runs,
+    baseline_s_per_1000_steps,
+    judge,
+    load_history,
+)
 from rig2sim.core.stack import StackPin
 from rig2sim.core.thresholds import (
+    BASELINE_RUNS,
     EXPORT_ACTION_TOLERANCE,
     MAX_PEAK_VRAM_MIB,
     SPEED_TOLERANCE,
@@ -47,7 +55,7 @@ TASKS = {
 DEFAULT_NUM_ENVS = 4096
 
 
-def run_train(*, task: str, num_envs: int, rebaseline: bool, clip: bool) -> int:
+def run_train(*, task: str, num_envs: int, rebaseline_reason: str | None, clip: bool) -> int:
     spec = TASKS[task]
     environment = _sim_environment()
     if environment is None or not _sync_sim_group():
@@ -101,14 +109,14 @@ def run_train(*, task: str, num_envs: int, rebaseline: bool, clip: bool) -> int:
         gpu=gpu.name,
         stack=pin,
         git_commit=git_commit(),
-        baseline=False,
+        rebaseline_reason=rebaseline_reason,
         failures=(),
     )
     if record.num_envs != num_envs:
         failures.append(f"asked for {num_envs} envs but the run trained {record.num_envs}")
 
-    baseline = None if rebaseline else find_baseline(load_history(PERF_HISTORY), record)
-    failures += judge(record, baseline)
+    baseline = baseline_runs(load_history(PERF_HISTORY), record)
+    failures += judge(record, baseline_s_per_1000_steps(baseline))
 
     export_dir = BUILD_DIR / "export" / task / stamp
     exported = _export_policy(spec, checkpoint, export_dir, environment)
@@ -127,9 +135,7 @@ def run_train(*, task: str, num_envs: int, rebaseline: bool, clip: bool) -> int:
     if clip and clip_path is None:
         failures.append("no clip was recorded")
 
-    record = record.model_copy(
-        update={"baseline": baseline is None and not failures, "failures": tuple(failures)}
-    )
+    record = record.model_copy(update={"failures": tuple(failures)})
     append_record(PERF_HISTORY, record)
     _print_summary(task, spec, gpu, pin, record, baseline, exported, clip_path)
     return 1 if failures else 0
@@ -259,13 +265,29 @@ def _record_clip(
     return videos[-1] if played and videos else None
 
 
+def _baseline_summary(record: PerfRecord, baseline: list[PerfRecord]) -> str:
+    speed = baseline_s_per_1000_steps(baseline)
+    if speed is not None:
+        return (
+            f"{speed:.2f} s per 1000 steps, the median of {BASELINE_RUNS} runs from "
+            f"{baseline[0].recorded_at:%Y-%m-%d %H:%M}Z to {baseline[-1].recorded_at:%H:%M}Z; "
+            f"this run {record.s_per_1000_steps / speed - 1:+.1%} "
+            f"(tolerance +{SPEED_TOLERANCE:.0%})"
+        )
+    counted = len(baseline) + (0 if record.failures else 1)
+    forming = f"forming, {counted} of {BASELINE_RUNS} runs with this one; speed not judged"
+    if record.rebaseline_reason is None:
+        return forming
+    return f"{forming}. Rebaselined: {record.rebaseline_reason}"
+
+
 def _print_summary(
     task: str,
     spec: Task,
     gpu: Gpu,
     pin: StackPin,
     record: PerfRecord,
-    baseline: PerfRecord | None,
+    baseline: list[PerfRecord],
     exported: ExportedPolicySpec | None,
     clip_path: Path | None,
 ) -> None:
@@ -295,18 +317,7 @@ def _print_summary(
             f"(limit {MAX_PEAK_VRAM_MIB}); {record.pre_launch_vram_mib} MiB in use before launch",
         ),
     ]
-    if baseline is None:
-        rows.append(("Baseline", "none to compare with" if not record.baseline else "this run"))
-    else:
-        change = record.s_per_1000_steps / baseline.s_per_1000_steps - 1
-        rows.append(
-            (
-                "Baseline",
-                f"{baseline.s_per_1000_steps:.2f} s per 1000 steps from "
-                f"{baseline.recorded_at:%Y-%m-%d %H:%M}Z; this run {change:+.1%} "
-                f"(tolerance +{SPEED_TOLERANCE:.0%})",
-            )
-        )
+    rows.append(("Baseline", _baseline_summary(record, baseline)))
     if exported is not None:
         rows.append(
             (
