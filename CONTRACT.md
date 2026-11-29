@@ -79,5 +79,5 @@ The `VisualRig` is a skinned mesh. Isaac Lab simulates articulated rigid bodies.
 - Anything that would write under `assets/source/`.
 - Installing or changing software outside the project environment: drivers, Blender, add-ons.
 - The first push to a remote, and any change to what git tracks or ignores.
-- Choosing or downloading a motion or any other asset from the internet.
+- Choosing or downloading a motion or any other asset from the internet. Assets that Isaac Lab itself fetches to run one of its stock tasks are exempt.
 - A milestone's Stop condition.
