@@ -1,0 +1,51 @@
+# GLOSSARY.md
+
+> Ubiquitous language for this repo (统一领域术语). One concept, one name.
+> Paths follow the layout in AGENTS.md section 6. A path that does not exist yet is created by the milestone that introduces the concept.
+
+## Core Domain Terms (核心术语)
+| Canonical Term (规范名) | Meaning (精确含义) | Code / Source of Truth (权威定义位置) | Avoid / Legacy Aliases (禁用旧称) |
+| :--- | :--- | :--- | :--- |
+| `SourceAsset` | A Vodyanitsa file exactly as obtained: mesh, textures, motions. Read-only input. | `assets/source/`, `assets/MANIFEST.sha256` | raw model, original, the pmx |
+| `VisualRig` | The skinned mesh plus armature as loaded in Blender. Rendered, never simulated. | `core/skeleton.py: VisualSkeleton`, `build/intake/skeleton.json` | the model, character, avatar |
+| `CanonicalJoint` | Closed enum of the humanoid joints this repo understands. | `core/bone_map.py` | free-form joint name strings |
+| `BoneMap` | Mapping from `VisualRig` bone names to `CanonicalJoint` members. | `core/bone_map.py` | bone dict, name table |
+| `PhysicsProxy` | The rigid-body articulation Isaac Lab simulates in place of the `VisualRig`: `Link`s, joints, `Collider`s, actuators. | `core/proxy_spec.py: PhysicsProxySpec`, generated files in `build/proxy/` | robot, ragdoll, skeleton, the URDF, the USD |
+| `Link` | One rigid body of the `PhysicsProxy`, with mass and inertia. | `PhysicsProxySpec.links` | bone, body part |
+| `Collider` | A primitive collision shape (capsule, box, sphere) on a `Link`. | `PhysicsProxySpec.links[].colliders` | hitbox, collision mesh, convex hull |
+| `ReferenceMotion` | A motion clip already retargeted to one `PhysicsProxy`, in Isaac Lab MotionLoader `.npz` form. | `core/motion.py: ReferenceMotion`, `build/motion/` | mocap, animation, VMD, dance file |
+| `Retarget` | Source motion to `ReferenceMotion`. That direction only. | `blender/retarget.py` | convert, transfer |
+| `SmokeTest` | The two-phase passive check of a `PhysicsProxy`: `ZeroGHold`, then `Drop`. | `sim/smoke.py`, limits in `core/thresholds.py` | sanity check, zero-force test, 空跑 |
+| `Blowup` | Any non-finite state, or a `Link` speed above the configured limit. | `core/thresholds.py` | 爆物理, explosion, instability |
+| `Penetration` | Overlap between two `Collider`s, or a `Collider` and the ground, deeper than the configured tolerance. Measured on the `PhysicsProxy`. | `core/thresholds.py` | 穿模, clipping |
+| `VisualClipping` | Mesh-through-mesh artefacts on the rendered `VisualRig`. `SmokeTest` does not check it. | render review notes in the report | 穿模, penetration |
+| `Policy` | A trained checkpoint for one task and one `PhysicsProxySpec` hash. | `build/train/` | model, agent, network |
+| `ExportedPolicy` | The ONNX or TorchScript form of a `Policy`, with its observation and action spec. | `build/export/` | deployed model |
+| `Rollout` | Recorded `Link` poses over time from running a `Policy`. | `core/rollout.py: Rollout` | trajectory, playback, animation |
+| `Bake` | `Rollout` to keyframes on the `VisualRig`. That direction only. | `blender/bake.py` | retarget, apply |
+| `SecondaryMotion` | Hair, skirt, sleeve or tail motion computed at render time from the baked animation. Outside the `PhysicsProxy` unless CONTRACT.md promotes it. | `blender/secondary.py` | soft body, jiggle physics |
+| `StackPin` | Exact versions of Isaac Lab, Isaac Sim, Python, NVIDIA driver and Blender. | `stack.toml`, checked by `verify fast` | "latest" |
+| `Invariant` | Something that holds in every state, with a test that fails when it does not. | `tests/invariants/` | 尽量保证, "should" |
+| `Hard Constraint` | A rule blocked by architecture, types, lint or tests. | `pyproject.toml` (ruff, pyright, import-linter), `tests/` | a rule that exists only in a prompt |
+
+## Ambiguous words (never use these bare)
+- **model**: say `VisualRig`, `PhysicsProxy` or `Policy`.
+- **skeleton**: say `VisualRig` armature or `PhysicsProxy`.
+- **穿模 / clipping**: say `Penetration` (proxy, tested) or `VisualClipping` (render, reviewed by eye).
+- **retarget**: say `Retarget` (motion into the proxy) or `Bake` (rollout onto the rig).
+- **joint**: a Blender bone is a bone. Only the `PhysicsProxy` has joints.
+
+## System Invariants (核心不变量清单)
+- **INV-01**: Every `SourceAsset` matches its hash in `assets/MANIFEST.sha256`.
+- **INV-02**: Nothing under `build/` is tracked by git, and all of it can be rebuilt from `SourceAsset`s plus the repo.
+- **INV-03**: `core` imports neither `bpy` nor `isaaclab`. `blender` and `sim` do not import each other.
+- **INV-04**: Every `PhysicsProxy` file is generated from a validated `PhysicsProxySpec`: positive masses, symmetric positive-definite inertia that satisfies the triangle inequality, lower limit below upper limit, one root, tree topology, non-adjacent `Collider`s disjoint at rest pose.
+- **INV-05**: Units, axes and quaternion order cross a boundary only through the typed helpers in `core/units.py`.
+- **INV-06**: A `PhysicsProxySpec` change is not done until `SmokeTest` passes.
+- **INV-07**: Every fixed `Blowup` or `Penetration` bug has a regression test that replays its spec and seed.
+- **INV-08**: `verify train` stays under 28 GB peak VRAM (sampled through NVML) and within the speed tolerance of the baseline in `perf/history.jsonl`.
+- **INV-09**: A `ReferenceMotion`, `Policy` and `Rollout` each carry the hash of the `PhysicsProxySpec` they were built for. A mismatch is a load error.
+
+## Agent Usage Rule
+- Use the Canonical Term in code, comments, commits, PRs and task breakdowns.
+- When a new core concept appears or two names collide, update this table and its enforcing type or lint first, then continue.

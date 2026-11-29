@@ -1,0 +1,83 @@
+# CONTRACT.md
+
+Standing contract for this repo. Terms follow GLOSSARY.md.
+Work one milestone at a time. A milestone is done when its command exits 0 on a clean checkout and the output is pasted in the report.
+
+## Goal
+From the Vodyanitsa `SourceAsset`, on one RTX 5090, one command produces a validated `PhysicsProxy`, a `Policy` that keeps it balanced under pushes while following a `ReferenceMotion`, and a 10 s render of the `VisualRig` driven by a `Rollout` of that `Policy`.
+
+## Why two rigs
+The `VisualRig` is a skinned mesh. Isaac Lab simulates articulated rigid bodies. A Blender USD export carries skinning data and no physics joints. So the `PhysicsProxy` is what gets simulated and trained, and `Bake` maps its motion back onto the `VisualRig` for rendering.
+
+## Non-goals
+- Simulating the skinned mesh, cloth or hair inside training.
+- USDZ output, or convex decomposition of the visual mesh. `Collider`s are primitives.
+- Mixed-precision training. PhysX runs in float32 and the policy is a small MLP.
+- Sim-to-real, several characters, game-engine integration.
+
+## Hard constraints
+| # | Constraint | Enforced by |
+| :--- | :--- | :--- |
+| C1 | `SourceAsset`s are never modified. | Agent permission rule that denies edits under `assets/source/` (confirm the rule syntax in the current Claude Code docs), plus INV-01. |
+| C2 | No third-party asset data in git: meshes, textures, motions, derived geometry. | `.gitignore`, plus a test that fails on tracked asset extensions or large binaries. |
+| C3 | One stack, Isaac Lab 3.0 API only. | `stack.toml` check, plus a ruff banned-API list for 2.x names. |
+| C4 | Interpreter boundaries hold. | import-linter (INV-03). |
+| C5 | A `PhysicsProxy` exists only as output of a validated `PhysicsProxySpec`. | Types and INV-04. |
+| C6 | `SmokeTest` passes after every proxy change, and every fixed bug leaves a regression test. | `verify sim`, INV-06, INV-07. |
+| C7 | Peak VRAM under 28 GB. Time per 1000 training steps is logged and compared with the baseline. | `verify train`, INV-08. |
+| C8 | Motions, policies and rollouts are tied to the proxy they were built for. | INV-09. |
+
+## Milestones
+
+### M0. Stack proof (no Vodyanitsa files involved)
+- Scaffold the uv project, `stack.toml`, lint and type config, import-linter contracts, the `verify` entry point and CI for `verify fast`.
+- Check the `release/3.0.0` branch for a GA tag and pin the newest commit on it.
+- Train the stock humanoid AMP dance task (`Isaac-Humanoid-AMP-Dance-Direct-v0` in 2.x; confirm the 3.0 id) for a short fixed-seed run at 4096 envs. Record env-steps per second and peak VRAM through NVML. Export the policy. Record a 10 s clip.
+- Sweep 1024, 2048, 4096 and 8192 envs once and keep the result.
+- **Done-when**: `uv run verify fast` and `uv run verify train --task stock` exit 0, `perf/history.jsonl` holds the first baseline, and the report lists GPU, driver and every pinned version.
+- **Stop and report** if Isaac Lab 3.0 will not run on this machine. Propose the Isaac Lab 2.3.2 on Isaac Sim 5.1 fallback instead of patching around it.
+
+### M1. Intake
+- A Blender script loads the `SourceAsset`, whatever its format, and writes `build/intake/skeleton.json` (bones, parents, rest pose, converted to metres and Z-up), mesh statistics and a proposed `BoneMap`.
+- Validators: every required `CanonicalJoint` mapped, left and right sides symmetric within tolerance, standing height plausible, feet on the ground plane, and every deform bone classified as `CanonicalJoint`, `SecondaryMotion` or ignored. Nothing is dropped silently.
+- **Done-when**: `uv run verify fast` validates `build/intake/` and the intake report lists the classification of every bone.
+- **Stop and report** if required leg or arm joints are missing, for example on a body with a tail in place of legs. That changes the task and needs a human decision.
+
+### M2. PhysicsProxy
+- Generate a `PhysicsProxySpec` from the skeleton, the `BoneMap` and a config of segment mass fractions, `Collider` sizes, joint limits and PD gains. Emit it in a form Isaac Lab imports (see D2) and convert to USD.
+- Static checks run in `verify fast` (INV-04), with property tests on the generator.
+- `SmokeTest` runs in `verify sim`, 64 envs, 500 physics steps per phase:
+  - `ZeroGHold`: gravity off, PD at rest pose. No `Blowup`, `Link` speed under 0.05 m/s, joint drift under 0.5 degrees. This catches overlapping `Collider`s and bad joint frames.
+  - `Drop`: gravity on, random initial tilt. No `Blowup`, `Link` speed under 20 m/s, joint-limit overshoot under 3 degrees, `Penetration` at most 1 cm, mean `Link` speed over the last 50 steps under 0.1 m/s.
+- These limits are starting values. Change them only with evidence, in `core/thresholds.py`, with the reason in the commit.
+- **Done-when**: `uv run verify sim` exits 0 on three runs with different seeds.
+
+### M3. ReferenceMotion
+- One clip to start. Either retarget the dance clip bundled with Isaac Lab to the `PhysicsProxy`, or bring an MMD motion through Blender. MikuMotionTools is a candidate starting point for the MMD route; evaluate it before adopting it.
+- Validators: MotionLoader fields and shapes, clip frame rate equal to the control rate, joint limits respected, feet no deeper than 1 cm below ground, stored velocities consistent with finite differences, proxy hash present.
+- Write a kinematic replay clip of the `PhysicsProxy` for review by eye.
+- **Done-when**: `uv run verify fast` validates the clip and the replay clip exists.
+
+### M4. Training
+- The task is the stock task with the `PhysicsProxy` and `ReferenceMotion` swapped in (see D1). Default 4096 envs unless M0 measured a better setting.
+- Domain randomisation: ground friction, `Link` mass, and root pushes as velocity perturbations of up to 0.5 m/s every 2 to 4 s.
+- **Done-when**: `uv run verify train` exits 0 under the VRAM and speed limits. The full run keeps at least 80% of 256 evaluation envs upright for 10 s under pushes. The `ExportedPolicy` reproduces the checkpoint's actions to within 1e-4 on recorded observations.
+
+### M5. Bake and render
+- 10 s `Rollout` with pushes on, then `Bake`, then `SecondaryMotion` (see D3), then 300 frames at 30 fps.
+- Checks: frame count, every `CanonicalJoint` baked, no per-frame rotation jump above the limit, feet within tolerance of the ground on contact frames, no `Penetration` logged during the `Rollout`.
+- `VisualClipping` is reviewed by eye and reported. Do not claim it is tested.
+- **Done-when**: `uv run verify all` exits 0 and writes `build/report/` with the asset report, training curves, the perf record and the clip.
+
+## Decisions to settle by prototype, not by asking
+- **D1. AMP or motion tracking.** AMP learns a style from clips and does not hold phase with one specific choreography. Per-frame tracking reproduces one clip. Try both on the stock humanoid with the stock dance clip before M4 and choose on the evidence.
+- **D2. Proxy format.** MJCF, URDF, or authoring UsdPhysics directly. Choose by which one round-trips joint limits, inertia and `Collider`s into Isaac Lab 3.0 without hand edits.
+- **D3. SecondaryMotion.** Start in Blender, on top of the baked animation. Promote a chain to passive spring-damper joints in the `PhysicsProxy` only if the Blender result looks wrong, and only if `SmokeTest` still passes with it.
+- **D4. Env count.** Choose by env-steps per second and wall-clock time to a fixed return, not by VRAM headroom.
+
+## Always pause for the human
+- Anything that would write under `assets/source/`.
+- Installing or changing software outside the project environment: drivers, Blender, add-ons.
+- The first push to a remote, and any change to what git tracks or ignores.
+- Choosing or downloading a motion or any other asset from the internet.
+- A milestone's Stop condition.
