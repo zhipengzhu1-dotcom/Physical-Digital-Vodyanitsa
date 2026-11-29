@@ -1,11 +1,8 @@
 """`verify train`: a fixed-seed short training run, measured against perf/history.jsonl."""
 
-import os
 import re
-import subprocess
 import sys
 import time
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -33,38 +30,20 @@ from rig2sim.core.thresholds import (
 )
 from rig2sim.verify.host import check_stack_pin, git_commit
 from rig2sim.verify.nvml import Gpu, VramSampler, read_gpu, read_gpu_load
-from rig2sim.verify.process import run_logged, uv_executable
-from rig2sim.verify.repo import BUILD_DIR, DOTENV, PERF_HISTORY, REPO_ROOT, environment_script
+from rig2sim.verify.process import run_logged
+from rig2sim.verify.repo import BUILD_DIR, PERF_HISTORY, REPO_ROOT, environment_script
+from rig2sim.verify.simulator import TASKS, Task, sim_environment, sync_sim_group
 
-EULA_URL = "https://docs.omniverse.nvidia.com/platform/latest/common/NVIDIA_Omniverse_License_Agreement.html"
 CLIP_SECONDS = 10
-
-
-@dataclass(frozen=True)
-class Task:
-    gym_id: str
-    rl_library: str
-    algorithm: str
-    iterations: int
-    seed: int
-
-
-TASKS = {
-    "stock": Task(
-        gym_id="IsaacContrib-Humanoid-AMP-Dance-Direct",
-        rl_library="skrl",
-        algorithm="AMP",
-        iterations=400,
-        seed=42,
-    ),
-}
+CLIP_CAMERA_EYE_M = (2.5, 2.5, 0.6)
+"""Where the clip camera sits relative to the robot's root Link, which it follows and looks at."""
 DEFAULT_NUM_ENVS = 4096
 
 
 def run_train(*, task: str, num_envs: int, rebaseline_reason: str | None, clip: bool) -> int:
     spec = TASKS[task]
-    environment = _sim_environment()
-    if environment is None or not _sync_sim_group():
+    environment = sim_environment()
+    if environment is None or not sync_sim_group():
         return 1
     pin, _, drift = check_stack_pin(gpu_required=True)
     gpu = read_gpu()
@@ -83,8 +62,8 @@ def run_train(*, task: str, num_envs: int, rebaseline_reason: str | None, clip: 
         started = time.perf_counter()
         trained = run_logged(
             [
-                str(environment_script("isaaclab")),
-                "train",
+                sys.executable,
+                *("-m", "rig2sim.sim.train"),
                 *("--rl_library", spec.rl_library),
                 *("--task", spec.gym_id),
                 *("--algorithm", spec.algorithm),
@@ -153,36 +132,6 @@ def run_train(*, task: str, num_envs: int, rebaseline_reason: str | None, clip: 
     return 1 if failures else 0
 
 
-def _sim_environment() -> dict[str, str] | None:
-    """The environment for Isaac Sim processes, or None when the EULA has not been accepted."""
-    environment = dict(os.environ)
-    if DOTENV.exists():
-        for line in DOTENV.read_text(encoding="utf-8").splitlines():
-            key, separator, value = line.partition("=")
-            if separator and not key.lstrip().startswith("#"):
-                environment[key.strip()] = value.strip()
-    if environment.get("OMNI_KIT_ACCEPT_EULA", "").lower() not in ("yes", "y", "1"):
-        print(
-            "Isaac Sim needs the NVIDIA Omniverse License Agreement accepted before it runs.\n"
-            f"Read {EULA_URL}\n"
-            f"and, if you accept it, put OMNI_KIT_ACCEPT_EULA=YES in {DOTENV}"
-        )
-        return None
-    # Isaac Lab prints box-drawing characters; a redirected stdout on Windows is cp1252 otherwise.
-    environment["PYTHONUTF8"] = "1"
-    return environment
-
-
-def _sync_sim_group() -> bool:
-    """Install the Isaac Lab interpreter's packages, exactly as locked."""
-    uv = uv_executable()
-    if uv is None:
-        print("uv is not on PATH; cannot install the sim dependency group")
-        return False
-    synced = subprocess.run([uv, "sync", "--group", "sim", "--locked"], cwd=REPO_ROOT, check=False)
-    return synced.returncode == 0
-
-
 def _final_checkpoint(run_dir: Path) -> Path:
     """The checkpoint Isaac Lab writes after the last training step, named agent_<timesteps>.pt."""
     checkpoints = list(run_dir.glob("logs/*/*/*/checkpoints/agent_*.pt"))
@@ -241,8 +190,10 @@ def _record_clip(
 ) -> Path | None:
     """Play the Policy for `steps` env steps with Isaac Lab's own player; return its video.
 
-    One env only: the default camera looks at the world origin, which is where a single env sits.
+    One env, filmed by a camera that follows the root Link of the task's `robot` asset. Isaac Lab
+    forwards the `env.viewer` overrides to its Kit visualizer.
     """
+    eye = ",".join(f"{value:g}" for value in CLIP_CAMERA_EYE_M)
     run_dir = checkpoint.parent.parent
     played = run_logged(
         [
@@ -255,6 +206,10 @@ def _record_clip(
             *("--num_envs", "1"),
             "--video",
             *("--video_length", str(steps)),
+            "env.viewer.origin_type=asset_root",
+            "env.viewer.asset_name=robot",
+            f"env.viewer.eye=[{eye}]",
+            "env.viewer.lookat=[0,0,0]",
         ],
         cwd=run_dir,
         environment=environment,

@@ -1,0 +1,59 @@
+"""The M4 measurement: the share of 256 envs a Policy keeps upright for 10 s, with and without
+pushes. The rules below are fixed, so two Policies measured at different times compare."""
+
+from typing import Final, Self
+
+from pydantic import NonNegativeInt, PositiveFloat, PositiveInt, model_validator
+
+from rig2sim.core.stack import Frozen
+
+EVALUATION_ENVS: Final = 256
+EVALUATION_SECONDS: Final = 10.0
+EVALUATION_SEED: Final = 0
+"""Seeds the simulation and the pushes."""
+
+PUSH_SPEED_M_S: Final = (0.0, 0.5)
+"""A push adds this much horizontal speed to the root Link, drawn uniformly, in a uniformly
+drawn direction (CONTRACT.md M4: velocity perturbations of up to 0.5 m/s)."""
+PUSH_INTERVAL_S: Final = (2.0, 4.0)
+"""Each env's first push comes after a time drawn uniformly from this range, and each next
+push after a new draw from it (CONTRACT.md M4: every 2 to 4 s)."""
+
+INITIAL_STATE_RULE: Final = (
+    "Env i of N starts from the task's ReferenceMotion at time i*T/N, where T is the motion's "
+    "length, in the pose and velocities the task's own reset takes from that time."
+)
+UPRIGHT_RULE: Final = (
+    "An env counts as upright when the task's reference body stays at or above the task's "
+    "termination height at every control step. Early termination and the episode time limit "
+    "are off, so no env resets during the measurement."
+)
+
+
+class Evaluation(Frozen):
+    """One measurement of one Policy under one condition. Written by sim/evaluate.py."""
+
+    task_id: str
+    checkpoint: str
+    pushes: bool
+    envs: PositiveInt
+    seconds: PositiveFloat
+    control_steps: PositiveInt
+    reference_body: str
+    termination_height_m: PositiveFloat
+    upright_envs: NonNegativeInt
+    pushes_applied: NonNegativeInt
+    initial_state_rule: str
+    upright_rule: str
+
+    @model_validator(mode="after")
+    def _counts_fit(self) -> Self:
+        if self.upright_envs > self.envs:
+            raise ValueError(f"{self.upright_envs} upright envs out of {self.envs}")
+        if not self.pushes and self.pushes_applied:
+            raise ValueError("pushes were applied in a measurement without pushes")
+        return self
+
+    @property
+    def upright_fraction(self) -> float:
+        return self.upright_envs / self.envs

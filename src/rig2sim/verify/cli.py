@@ -4,9 +4,12 @@ import argparse
 import io
 import os
 import sys
+from pathlib import Path
 
+from rig2sim.verify.evaluate import run_evaluate
 from rig2sim.verify.fast import run_fast
-from rig2sim.verify.train import DEFAULT_NUM_ENVS, TASKS, run_train
+from rig2sim.verify.simulator import TASKS
+from rig2sim.verify.train import DEFAULT_NUM_ENVS, run_train
 
 
 def _reason(text: str) -> str:
@@ -52,9 +55,18 @@ def main() -> None:
         help="Also record a 10 s clip of the trained Policy.",
     )
 
+    evaluate = tiers.add_parser(
+        "evaluate",
+        help="Share of 256 envs a Policy keeps upright for 10 s, without and with pushes.",
+    )
+    evaluate.add_argument("--task", choices=sorted(TASKS), required=True)
+    evaluate.add_argument("--checkpoint", type=Path, required=True)
+
     arguments = parser.parse_args()
     if arguments.tier == "fast":
         sys.exit(run_fast())
+    if arguments.tier == "evaluate":
+        sys.exit(run_evaluate(task=arguments.task, checkpoint=arguments.checkpoint))
     sys.exit(
         run_train(
             task=arguments.task,
