@@ -14,12 +14,13 @@ The `VisualRig` is a skinned mesh. Isaac Lab simulates articulated rigid bodies.
 - USDZ output, or convex decomposition of the visual mesh. `Collider`s are primitives.
 - Mixed-precision training. PhysX runs in float32 and the policy is a small MLP.
 - Sim-to-real, several characters, game-engine integration.
+- The mermaid form of Vodyanitsa, `沃雅妮莎_人鱼.pmx`. The `VisualRig` is the legged form, `沃雅妮莎.pmx`.
 
 ## Hard constraints
 | # | Constraint | Enforced by |
 | :--- | :--- | :--- |
 | C1 | `SourceAsset`s are never modified. | Agent permission rule that denies edits under `assets/source/` (confirm the rule syntax in the current Claude Code docs), plus INV-01. |
-| C2 | No third-party asset data in git: meshes, textures, motions, derived geometry. | `.gitignore`, plus a test that fails on tracked asset extensions or large binaries. |
+| C2 | No third-party asset data in git: meshes, textures, motions, derived geometry. `skeleton.json` and every `PhysicsProxySpec` built from the `VisualRig` stay under `build/`. | `.gitignore`, plus a test that fails on tracked asset extensions or large binaries. |
 | C3 | One stack, Isaac Lab 3.0 API only. | `stack.toml` check, plus a ruff banned-API list for 2.x names. |
 | C4 | Interpreter boundaries hold. | import-linter (INV-03). |
 | C5 | A `PhysicsProxy` exists only as output of a validated `PhysicsProxySpec`. | Types and INV-04. |

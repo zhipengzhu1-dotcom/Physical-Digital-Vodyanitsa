@@ -7,9 +7,9 @@
 | Canonical Term (规范名) | Meaning (精确含义) | Code / Source of Truth (权威定义位置) | Avoid / Legacy Aliases (禁用旧称) |
 | :--- | :--- | :--- | :--- |
 | `SourceAsset` | A Vodyanitsa file exactly as obtained: mesh, textures, motions. Read-only input. | `assets/source/`, `assets/MANIFEST.sha256` | raw model, original, the pmx |
-| `VisualRig` | The skinned mesh plus armature as loaded in Blender. Rendered, never simulated. | `core/skeleton.py: VisualSkeleton`, `build/intake/skeleton.json` | the model, character, avatar |
+| `VisualRig` | The skinned mesh plus armature of `沃雅妮莎.pmx`, the legged form, as loaded in Blender. Rendered, never simulated. | `core/skeleton.py: VisualSkeleton`, `build/intake/skeleton.json` | the model, character, avatar |
 | `CanonicalJoint` | Closed enum of the humanoid joints this repo understands. | `core/bone_map.py` | free-form joint name strings |
-| `BoneMap` | Mapping from `VisualRig` bone names to `CanonicalJoint` members. | `core/bone_map.py` | bone dict, name table |
+| `BoneMap` | Mapping from `VisualRig` bone names to `CanonicalJoint` members. Bone names stay as the `SourceAsset` gives them. | `core/bone_map.py` | bone dict, name table |
 | `PhysicsProxy` | The rigid-body articulation Isaac Lab simulates in place of the `VisualRig`: `Link`s, joints, `Collider`s, actuators. | `core/proxy_spec.py: PhysicsProxySpec`, generated files in `build/proxy/` | robot, ragdoll, skeleton, the URDF, the USD |
 | `Link` | One rigid body of the `PhysicsProxy`, with mass and inertia. | `PhysicsProxySpec.links` | bone, body part |
 | `Collider` | A primitive collision shape (capsule, box, sphere) on a `Link`. | `PhysicsProxySpec.links[].colliders` | hitbox, collision mesh, convex hull |
@@ -42,7 +42,7 @@
 - **INV-04**: Every `PhysicsProxy` file is generated from a validated `PhysicsProxySpec`: positive masses, symmetric positive-definite inertia that satisfies the triangle inequality, lower limit below upper limit, one root, tree topology, non-adjacent `Collider`s disjoint at rest pose.
 - **INV-05**: Units, axes and quaternion order cross a boundary only through the typed helpers in `core/units.py`.
 - **INV-06**: A `PhysicsProxySpec` change is not done until `SmokeTest` passes.
-- **INV-07**: Every fixed `Blowup` or `Penetration` bug has a regression test that replays its spec and seed.
+- **INV-07**: Every fixed `Blowup` or `Penetration` bug has a regression test that replays its spec and seed. A sim regression names the `PhysicsProxySpec` by hash and rebuilds it locally, since C2 keeps it out of git. A static-validation regression uses a synthetic spec.
 - **INV-08**: `verify train` stays under 28 GB peak VRAM (sampled through NVML) and within the speed tolerance of the baseline in `perf/history.jsonl`.
 - **INV-09**: A `ReferenceMotion`, `Policy` and `Rollout` each carry the hash of the `PhysicsProxySpec` they were built for. A mismatch is a load error.
 
