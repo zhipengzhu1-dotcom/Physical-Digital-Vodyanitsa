@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tomllib
+from importlib.metadata import PackageNotFoundError, requires
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ def observe_stack(pin: StackPin) -> ObservedStack:
         isaaclab_locked_commit=locked["isaaclab"]["source"]["git"].rpartition("#")[2],
         isaaclab_locked_version=locked["isaaclab"]["version"],
         isaacsim_locked_version=locked["isaacsim"]["version"],
+        isaacsim_declared_by_isaaclab=_isaacsim_declared_by_isaaclab(),
         python_version_file=(REPO_ROOT / ".python-version").read_text(encoding="utf-8").strip(),
         python=platform.python_version(),
         nvidia_driver=gpu.driver if gpu else None,
@@ -64,6 +66,19 @@ def git_commit() -> str | None:
 def _load_toml(path: Path) -> dict[str, Any]:
     with path.open("rb") as file:
         return tomllib.load(file)
+
+
+def _isaacsim_declared_by_isaaclab() -> str | None:
+    """The Isaac Sim version the installed Isaac Lab requires, or None without Isaac Lab."""
+    try:
+        requirements = requires("isaaclab") or []
+    except PackageNotFoundError:
+        return None
+    for requirement in requirements:
+        match = re.fullmatch(r'isaacsim(\[[^\]]*\])?==(\S+); extra == "isaacsim"', requirement)
+        if match is not None:
+            return match.group(2)
+    return "no exact version"
 
 
 def _blender_version(pinned: str) -> str | None:

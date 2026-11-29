@@ -22,6 +22,7 @@ MATCHING = ObservedStack(
     isaaclab_locked_commit=COMMIT,
     isaaclab_locked_version="3.0.0",
     isaacsim_locked_version="6.2.0.0",
+    isaacsim_declared_by_isaaclab="6.2.0.0",
     python_version_file="3.12.14",
     python="3.12.14",
     nvidia_driver="610.88",
@@ -79,6 +80,7 @@ def test_matching_stack_has_no_drift() -> None:
         ("isaaclab_locked_commit", "0" * 40),
         ("isaaclab_locked_version", "3.1.0"),
         ("isaacsim_locked_version", "6.1.0.0"),
+        ("isaacsim_declared_by_isaaclab", "6.3.0.0"),
         ("python_version_file", "3.12.12"),
         ("python", "3.12.12"),
         ("nvidia_driver", "595.97"),
@@ -95,6 +97,12 @@ def test_host_without_nvidia_driver_drifts_only_when_the_tier_needs_the_gpu() ->
     no_gpu = MATCHING.model_copy(update={"nvidia_driver": None})
     assert find_drift(PIN, no_gpu, gpu_required=False) == []
     assert len(find_drift(PIN, no_gpu, gpu_required=True)) == 1
+
+
+def test_host_without_isaaclab_drifts_only_when_the_tier_needs_the_gpu() -> None:
+    no_isaaclab = MATCHING.model_copy(update={"isaacsim_declared_by_isaaclab": None})
+    assert find_drift(PIN, no_isaaclab, gpu_required=False) == []
+    assert len(find_drift(PIN, no_isaaclab, gpu_required=True)) == 1
 
 
 def test_host_without_blender_is_not_drift() -> None:

@@ -47,6 +47,7 @@ class ObservedStack(Frozen):
     isaaclab_locked_commit: str
     isaaclab_locked_version: str
     isaacsim_locked_version: str
+    isaacsim_declared_by_isaaclab: str | None
     python_version_file: str
     python: str
     nvidia_driver: str | None
@@ -61,8 +62,8 @@ def load_stack_pin(path: Path) -> StackPin:
 def find_drift(pin: StackPin, observed: ObservedStack, *, gpu_required: bool) -> list[str]:
     """Describe every place where the observed stack differs from the pin.
 
-    A host without an NVIDIA driver is drift only when the tier needs the GPU. No tier needs
-    Blender yet, so a host without Blender is never drift.
+    A host without an NVIDIA driver, or without Isaac Lab installed, is drift only when the tier
+    needs the GPU. No tier needs Blender yet, so a host without Blender is never drift.
     """
     expected_and_found: list[tuple[str, str, str | None]] = [
         (
@@ -76,6 +77,14 @@ def find_drift(pin: StackPin, observed: ObservedStack, *, gpu_required: bool) ->
         ("Python in .python-version", pin.python.version, observed.python_version_file),
         ("Python running verify", pin.python.version, observed.python),
     ]
+    if observed.isaacsim_declared_by_isaaclab is not None or gpu_required:
+        expected_and_found.append(
+            (
+                "Isaac Sim version the installed Isaac Lab declares",
+                pin.isaacsim.version,
+                observed.isaacsim_declared_by_isaaclab,
+            )
+        )
     if observed.nvidia_driver is not None or gpu_required:
         expected_and_found.append(
             ("NVIDIA driver", pin.nvidia_driver.version, observed.nvidia_driver)

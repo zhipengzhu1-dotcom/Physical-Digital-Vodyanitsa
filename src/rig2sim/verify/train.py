@@ -49,14 +49,14 @@ DEFAULT_NUM_ENVS = 4096
 
 def run_train(*, task: str, num_envs: int, rebaseline: bool, clip: bool) -> int:
     spec = TASKS[task]
+    environment = _sim_environment()
+    if environment is None or not _sync_sim_group():
+        return 1
     pin, _, drift = check_stack_pin(gpu_required=True)
     gpu = read_gpu()
     if drift or gpu is None:
         for line in drift:
             print(f"StackPin drift: {line}")
-        return 1
-    environment = _sim_environment()
-    if environment is None or not _sync_sim_group():
         return 1
 
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")

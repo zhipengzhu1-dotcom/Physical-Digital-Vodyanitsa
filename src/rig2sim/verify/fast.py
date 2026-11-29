@@ -57,6 +57,7 @@ def _stack_pin_holds() -> bool:
     for component, found in (
         ("NVIDIA driver", observed.nvidia_driver),
         ("Blender", observed.blender),
+        ("Isaac Lab", observed.isaacsim_declared_by_isaaclab),
     ):
         if found is None:
             print(f"{component}: none on this host, so its pin was not compared")
