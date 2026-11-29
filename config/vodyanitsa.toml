@@ -1,0 +1,135 @@
+# What turning the Vodyanitsa VisualRig into a PhysicsProxy needs and the code cannot measure.
+# core/config.py reads it. Each value says where it comes from: measured, inferred or guessed.
+
+[intake]
+# PMX lengths are in MMD units, which have no fixed size. 0.08 m is the convention, and the scale
+# MMD Tools imports with by default. At it the VisualRig stands 1.579 m tall (measured, intake).
+metres_per_mmd_unit = 0.08
+
+[proxy]
+# Guessed: a 1.58 m adult at a body mass index of 19.
+total_mass_kg = 47.5
+# The stock humanoid's setting: Isaac Lab's HUMANOID_28_CFG turns self-collision on.
+self_collisions = true
+# Collider fitting, all guessed. A capsule or sphere radius is this quantile of the distances
+# from the Link's vertices to its axis or centre. A box spans these quantiles of the vertices.
+radius_quantile = 0.5
+extent_quantiles = [0.02, 0.98]
+# Non-adjacent Colliders shrink until they are at least this far apart at rest (INV-04).
+rest_clearance_m = 0.005
+
+# Segment mass fractions of the total, inferred: de Leva (1996), "Adjustments to
+# Zatsiorsky-Seluyanov's segment inertia parameters", J. Biomech. 29(9), table 4, female.
+# Checked against the female table in github.com/BMClab/BMC, data/BSPfemale_ZdeLeva.txt.
+[proxy.mass_fractions]
+pelvis = 0.1247     # lower trunk
+torso = 0.3010      # upper and middle trunk
+head = 0.0668       # head and neck
+upper_arm = 0.0255
+lower_arm = 0.0138
+hand = 0.0056
+thigh = 0.1478
+shin = 0.0481
+foot = 0.0129
+
+# The bones whose heads anchor the hand Links. No CanonicalJoint maps a wrist.
+[proxy.hand_bones]
+left = "左手首"
+right = "右手首"
+
+# The stock humanoid, Isaac Lab's humanoid_28.usd at the pinned commit (inferred from its USD):
+# total mass at the default density of 1000 kg/m^3 over its Collider volumes, and limb lengths
+# between joint anchors. PD gains scale by mass times limb length against these.
+[proxy.stock]
+total_mass_kg = 35.73
+leg_length_m = 0.8314    # hip to knee to ankle
+arm_length_m = 0.5337    # shoulder to elbow to hand
+trunk_length_m = 0.4601  # hip midpoint to neck
+
+# Starting values copied from the stock humanoid's joints, per CanonicalJoint, in the units of
+# its USD (degrees, N m/deg, N m s/deg, kg m^2). Spherical joints list x, y, z. The stock knee
+# and elbow drives are authored under the instance name X, which PhysX ignores for a revolute
+# joint, so the stock task runs those four joints undriven. This config uses their values.
+[proxy.joints.abdomen]
+lower_deg = [-60, -60, -50]
+upper_deg = [60, 90, 50]
+stiffness = 600
+damping = 60
+armature = 0.025
+
+[proxy.joints.neck]
+lower_deg = [-50, -40, -45]
+upper_deg = [50, 60, 45]
+stiffness = 50
+damping = 5
+armature = 0.017
+
+[proxy.joints.right_shoulder]
+lower_deg = [-180, -180, -90]
+upper_deg = [45, 60, 90]
+stiffness = 200
+damping = 20
+armature = 0.02
+
+[proxy.joints.left_shoulder]
+lower_deg = [-45, -180, -90]
+upper_deg = [180, 60, 90]
+stiffness = 200
+damping = 20
+armature = 0.02
+
+[proxy.joints.right_elbow]
+lower_deg = [-160]
+upper_deg = [0]
+stiffness = 150
+damping = 15
+armature = 0.015
+
+[proxy.joints.left_elbow]
+lower_deg = [-160]
+upper_deg = [0]
+stiffness = 150
+damping = 15
+armature = 0.015
+
+[proxy.joints.right_hip]
+lower_deg = [-60, -140, -60]
+upper_deg = [15, 60, 35]
+stiffness = 300
+damping = 30
+armature = 0.02
+
+[proxy.joints.left_hip]
+lower_deg = [-15, -140, -35]
+upper_deg = [60, 60, 60]
+stiffness = 300
+damping = 30
+armature = 0.02
+
+[proxy.joints.right_knee]
+lower_deg = [0]
+upper_deg = [160]
+stiffness = 300
+damping = 30
+armature = 0.02
+
+[proxy.joints.left_knee]
+lower_deg = [0]
+upper_deg = [160]
+stiffness = 300
+damping = 30
+armature = 0.02
+
+[proxy.joints.right_ankle]
+lower_deg = [-30, -55, -40]
+upper_deg = [30, 55, 40]
+stiffness = 200
+damping = 20
+armature = 0.01
+
+[proxy.joints.left_ankle]
+lower_deg = [-30, -55, -40]
+upper_deg = [30, 55, 40]
+stiffness = 200
+damping = 20
+armature = 0.01

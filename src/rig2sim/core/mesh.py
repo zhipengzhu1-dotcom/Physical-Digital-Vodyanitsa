@@ -31,3 +31,10 @@ class MeshStatistics(Frozen):
     """Vertices no bone deforms."""
     deformation: dict[str, BoneDeformation]
     """By bone name. A bone that deforms no vertex is absent."""
+
+
+class DominantVertices(Frozen):
+    """Written to build/intake/vertices.json. Every vertex of the skinned mesh at rest, under
+    the bone that carries its largest weight. Metres, Z-up."""
+
+    by_bone: dict[str, tuple[PositionM, ...]]

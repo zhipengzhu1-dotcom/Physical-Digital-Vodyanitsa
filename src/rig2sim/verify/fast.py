@@ -1,5 +1,5 @@
-"""`verify fast`: lint, types, import contracts, tests, the StackPin, the SourceAsset manifest
-and the intake. No GPU."""
+"""`verify fast`: lint, types, import contracts, tests, the StackPin, the SourceAsset manifest,
+the intake and the static checks of the PhysicsProxySpec. No GPU."""
 
 import subprocess
 import time
@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from rig2sim.verify.host import check_stack_pin
 from rig2sim.verify.intake import intake_holds, source_assets_match_manifest
+from rig2sim.verify.proxy import proxy_spec_holds
 from rig2sim.verify.repo import REPO_ROOT, environment_script
 
 LINTED = ("src", "tests")
@@ -24,6 +25,7 @@ def run_fast() -> int:
         ("StackPin", _stack_pin_holds),
         ("SourceAsset manifest", source_assets_match_manifest),
         ("intake", intake_holds),
+        ("PhysicsProxySpec", proxy_spec_holds),
     ]
     results: list[tuple[str, bool, float]] = []
     for name, check in checks:

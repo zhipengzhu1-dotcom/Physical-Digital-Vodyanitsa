@@ -1,5 +1,6 @@
 """Limits the verify tiers gate on. Change one only with evidence, and say why in the commit."""
 
+import math
 from typing import Final
 
 MAX_PEAK_VRAM_MIB: Final = 28 * 1024
@@ -67,3 +68,14 @@ and a centre-line joint from the centre plane."""
 GROUND_TOLERANCE_M: Final = 0.01
 """Intake: how far the lowest vertex of each foot may be from the ground plane at rest. The
 same 1 cm that CONTRACT.md allows a foot or a Collider to sink."""
+
+INERTIA_TOLERANCE: Final = 1e-6
+"""INV-04: how far (I1 + I2 - I3) / I3 may fall below zero from rounding before the triangle
+inequality counts as broken. A thin rod or a flat plate sits on the bound."""
+
+ONE_SIDED_RANGE_TOLERANCE_RAD: Final = math.radians(5)
+"""Static validation: the near end of a knee or elbow range lies within this of zero. The stock
+humanoid's are exactly zero: knees 0 to 160 deg, elbows -160 to 0 deg."""
+
+DIRECTION_CHECK_ANGLE_RAD: Final = math.radians(30)
+"""Static validation: how far the direction checks flex a knee or an elbow."""

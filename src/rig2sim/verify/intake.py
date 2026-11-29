@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from rig2sim.core.bone_map import BoneMap
+from rig2sim.core.config import IntakeConfig, load_config
 from rig2sim.core.intake import missing_limb_joints, render_report, validate_intake
 from rig2sim.core.manifest import find_manifest_failures, parse_manifest
 from rig2sim.core.mesh import MeshStatistics
@@ -18,6 +19,7 @@ from rig2sim.verify.process import run_logged, uv_executable
 from rig2sim.verify.repo import (
     ASSETS_DIR,
     BUILD_DIR,
+    CONFIG,
     MANIFEST,
     REPO_ROOT,
     SOURCE_ASSETS_DIR,
@@ -71,12 +73,13 @@ def intake_holds() -> bool:
         print("Blender: none on this host, so the intake was not validated")
         return True
 
-    inputs = _intake_inputs(pin)
+    config = load_config(CONFIG).intake
+    inputs = _intake_inputs(pin, config)
     if INTAKE_INPUTS.exists() and INTAKE_INPUTS.read_text(encoding="utf-8") == inputs:
         built = "reused, its inputs are unchanged"
     else:
         started = time.perf_counter()
-        if not _build_intake(blender, pin.blender.version, source):
+        if not _build_intake(blender, pin.blender.version, source, config):
             return False
         INTAKE_INPUTS.write_text(inputs, encoding="utf-8")
         built = f"built in {time.perf_counter() - started:.1f} s"
@@ -113,13 +116,15 @@ def _read(name: str) -> str:
     return (INTAKE_DIR / name).read_text(encoding="utf-8")
 
 
-def _intake_inputs(pin: StackPin) -> str:
-    """One hash over the StackPin, the SourceAsset manifest, and the code that runs in Blender:
-    the intake script and all of `core`. A change to any of them rebuilds build/intake/.
+def _intake_inputs(pin: StackPin, config: IntakeConfig) -> str:
+    """One hash over the StackPin, the intake config, the SourceAsset manifest, and the code
+    that runs in Blender: the intake script and all of `core`. A change to any of them rebuilds
+    build/intake/.
 
     The manifest stands for the SourceAssets: INV-01, the check before this one, fails when a
     SourceAsset differs from it."""
     digest = hashlib.sha256(pin.model_dump_json().encode())
+    digest.update(config.model_dump_json().encode())
     code = sorted((REPO_ROOT / "src" / "rig2sim" / "core").glob("*.py"))
     for path in (MANIFEST, INTAKE_SCRIPT, *code):
         digest.update(path.relative_to(REPO_ROOT).as_posix().encode())
@@ -127,7 +132,7 @@ def _intake_inputs(pin: StackPin) -> str:
     return digest.hexdigest()
 
 
-def _build_intake(blender: Path, blender_version: str, source: str) -> bool:
+def _build_intake(blender: Path, blender_version: str, source: str, config: IntakeConfig) -> bool:
     INTAKE_DIR.mkdir(parents=True, exist_ok=True)
     INTAKE_INPUTS.unlink(missing_ok=True)
     series = ".".join(blender_version.split(".")[:2])
@@ -152,6 +157,7 @@ def _build_intake(blender: Path, blender_version: str, source: str) -> bool:
             "--",
             *("--source", source),
             *("--out", str(INTAKE_DIR)),
+            *("--metres-per-mmd-unit", repr(config.metres_per_mmd_unit)),
         ],
         cwd=REPO_ROOT,
         environment=environment,

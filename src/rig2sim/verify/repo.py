@@ -6,6 +6,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 STACK_TOML = REPO_ROOT / "stack.toml"
+CONFIG = REPO_ROOT / "config" / "vodyanitsa.toml"
 PERF_HISTORY = REPO_ROOT / "perf" / "history.jsonl"
 BUILD_DIR = REPO_ROOT / "build"
 DOTENV = REPO_ROOT / ".env"

@@ -1,10 +1,11 @@
-"""The intake cache key: a change to the StackPin, the manifest or the intake code rebuilds
-build/intake/, and nothing else that intake reads does."""
+"""The intake cache key: a change to the StackPin, the intake config, the manifest or the intake
+code rebuilds build/intake/, and the SourceAsset itself does not."""
 
 from pathlib import Path
 
 import pytest
 
+from rig2sim.core.config import IntakeConfig
 from rig2sim.core.stack import StackPin
 from rig2sim.verify import intake
 
@@ -18,6 +19,7 @@ PIN = StackPin.model_validate(
         "mmd_tools": {"version": "4.5.14"},
     }
 )
+CONFIG = IntakeConfig(metres_per_mmd_unit=0.08)
 INPUTS = ("assets/MANIFEST.sha256", "src/rig2sim/blender/intake.py", "src/rig2sim/core/units.py")
 
 
@@ -35,18 +37,23 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.mark.parametrize("name", INPUTS)
 def test_a_changed_input_file_changes_the_key(repo: Path, name: str) -> None:
-    before = intake._intake_inputs(PIN)  # pyright: ignore[reportPrivateUsage]
+    before = intake._intake_inputs(PIN, CONFIG)  # pyright: ignore[reportPrivateUsage]
     (repo / name).write_text("changed", encoding="utf-8")
-    assert intake._intake_inputs(PIN) != before  # pyright: ignore[reportPrivateUsage]
+    assert intake._intake_inputs(PIN, CONFIG) != before  # pyright: ignore[reportPrivateUsage]
 
 
 def test_a_changed_stack_pin_changes_the_key(repo: Path) -> None:
     changed = StackPin.model_validate(PIN.model_dump() | {"mmd_tools": {"version": "4.5.15"}})
-    assert intake._intake_inputs(changed) != intake._intake_inputs(PIN)  # pyright: ignore[reportPrivateUsage]
+    assert intake._intake_inputs(changed, CONFIG) != intake._intake_inputs(PIN, CONFIG)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_changed_intake_config_changes_the_key(repo: Path) -> None:
+    changed = IntakeConfig(metres_per_mmd_unit=0.1)
+    assert intake._intake_inputs(PIN, changed) != intake._intake_inputs(PIN, CONFIG)  # pyright: ignore[reportPrivateUsage]
 
 
 def test_the_source_asset_itself_is_not_hashed(repo: Path) -> None:
     """The manifest stands for it. INV-01 fails when the two differ."""
-    before = intake._intake_inputs(PIN)  # pyright: ignore[reportPrivateUsage]
+    before = intake._intake_inputs(PIN, CONFIG)  # pyright: ignore[reportPrivateUsage]
     (repo / "assets/source/rig.pmx").write_text("changed", encoding="utf-8")
-    assert intake._intake_inputs(PIN) == before  # pyright: ignore[reportPrivateUsage]
+    assert intake._intake_inputs(PIN, CONFIG) == before  # pyright: ignore[reportPrivateUsage]

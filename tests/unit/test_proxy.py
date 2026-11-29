@@ -1,0 +1,185 @@
+"""The PhysicsProxySpec generator, and the static checks it has to pass: INV-04 and the joint
+directions. Static-validation tests use the synthetic VisualRig (C2)."""
+
+import math
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from proxy_rigs import body
+from pydantic import ValidationError
+
+from rig2sim.core.bone_map import propose_bone_map
+from rig2sim.core.config import load_config
+from rig2sim.core.proxy import LinkFit, build_proxy, rigid_carrier
+from rig2sim.core.proxy_spec import (
+    PhysicsProxySpec,
+    collider_distance,
+    non_adjacent_pairs,
+    placed,
+)
+from rig2sim.core.skeleton import Bone
+from rig2sim.verify.repo import CONFIG
+
+PROXY = load_config(CONFIG).proxy
+STOCK_LINKS = [
+    "pelvis", "torso", "head",
+    "right_upper_arm", "right_lower_arm", "right_hand",
+    "left_upper_arm", "left_lower_arm", "left_hand",
+    "right_thigh", "right_shin", "right_foot",
+    "left_thigh", "left_shin", "left_foot",
+]  # fmt: skip
+"""The body names of the stock dance motion file."""
+STOCK_DOFS = [
+    *(f"{joint}_{axis}" for joint in ("abdomen", "neck") for axis in "xyz"),
+    *(
+        f"{side}_{joint}_{axis}"
+        for side in ("right", "left")
+        for joint in ("shoulder", "hip", "ankle")
+        for axis in "xyz"
+    ),
+    *(f"{side}_{joint}" for side in ("right", "left") for joint in ("elbow", "knee")),
+]  # fmt: skip
+"""The DOF names of the stock dance motion file."""
+
+
+def build(limb_radius: float = 1.0, **changes: Any) -> tuple[PhysicsProxySpec, tuple[LinkFit, ...]]:
+    rig, vertices = body(limb_radius=limb_radius)
+    return build_proxy(rig, propose_bone_map(rig), vertices, PROXY.model_copy(update=changes))
+
+
+def test_the_proxy_has_the_stock_humanoids_links_and_dof_names() -> None:
+    spec, _ = build()
+    assert [link.name for link in spec.links] == STOCK_LINKS
+    names = [dof.name for link in spec.links if link.joint for dof in link.joint.dofs]
+    assert sorted(names) == sorted(STOCK_DOFS)
+
+
+@given(limb_radius=st.floats(0.6, 1.4), total_mass_kg=st.floats(30.0, 90.0))
+@settings(max_examples=25, deadline=None)
+def test_a_plausible_body_gives_a_spec_that_passes_every_check(
+    limb_radius: float, total_mass_kg: float
+) -> None:
+    spec, _ = build(limb_radius, total_mass_kg=total_mass_kg)
+    assert math.isclose(sum(link.mass for link in spec.links), total_mass_kg)
+    closest = min(collider_distance(placed(a), placed(b)) for a, b in non_adjacent_pairs(spec))
+    assert closest >= PROXY.rest_clearance_m * 0.999
+
+
+def test_touching_feet_are_parted_to_the_clearance() -> None:
+    """The synthetic feet overlap by 1 cm at rest."""
+    spec, fits = build()
+    gap = collider_distance(placed(spec.link("left_foot")), placed(spec.link("right_foot")))
+    assert gap == pytest.approx(PROXY.rest_clearance_m, rel=1e-3)
+    assert {fit.link: fit for fit in fits}["left_foot"].shrunk_m > 0
+
+
+def test_simulated_hair_is_left_out_of_the_head() -> None:
+    _, fits = build()
+    assert {fit.link: fit for fit in fits}["head"].vertices == 120  # neck and head, no hair
+
+
+def bone(name: str, parent: str, copies: tuple[str, float] | None = None) -> Bone:
+    return Bone.model_validate(
+        {
+            "name": name,
+            "parent": parent,
+            "head": (0.0, 0.0, 1.0),
+            "tail": (0.0, 0.0, 1.1),
+            "rotation": (0.0, 0.0, 0.0, 1.0),
+            "deform": True,
+            "copies": None
+            if copies is None
+            else {"bone": copies[0], "influence": copies[1], "rotation": True, "location": False},
+            "simulated": False,
+        }
+    )
+
+
+def test_a_partial_copy_rides_rigidly_only_when_the_copied_bone_never_moves() -> None:
+    rig, _ = body()
+    bones = {b.name: b for b in rig.bones}
+    bones["左ひざ補助"] = bone("左ひざ補助", "左足D", ("左ひざD", 0.5))
+    bones["左腕捩1"] = bone("左腕捩1", "左腕", ("全ての親", 0.25))
+    bone_map = propose_bone_map(rig)
+    assert rigid_carrier("左ひざ補助", bones, bone_map) is None
+    assert rigid_carrier("左腕捩1", bones, bone_map) is not None
+    assert rigid_carrier("左足首D", bones, bone_map) is not None
+    assert rigid_carrier("髪2", bones, bone_map) is None
+
+
+def refused(change: Callable[[dict[str, Any]], None]) -> str:
+    """The error a valid spec raises once `change` has been made to its data."""
+    spec, _ = build()
+    data = spec.model_dump()
+    change(data)
+    with pytest.raises(ValidationError) as error:
+        PhysicsProxySpec.model_validate(data)
+    return str(error.value)
+
+
+def link(data: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(entry for entry in data["links"] if entry["name"] == name)
+
+
+def test_a_knee_axis_turned_round_fails_the_direction_check() -> None:
+    def flip(data: dict[str, Any]) -> None:
+        dof = link(data, "left_shin")["joint"]["dofs"][0]
+        dof["axis"] = tuple(-value for value in dof["axis"])
+
+    assert "flexing left_knee moves the ankle" in refused(flip)
+
+
+def test_an_elbow_axis_turned_round_fails_the_direction_check() -> None:
+    def flip(data: dict[str, Any]) -> None:
+        dof = link(data, "right_lower_arm")["joint"]["dofs"][0]
+        dof["axis"] = tuple(-value for value in dof["axis"])
+
+    assert "flexing right_elbow moves the wrist" in refused(flip)
+
+
+def test_a_two_sided_knee_range_fails() -> None:
+    def widen(data: dict[str, Any]) -> None:
+        link(data, "right_shin")["joint"]["dofs"][0]["lower"] = math.radians(-30)
+
+    assert "right_knee: range -30.0 to 160.0 deg does not stop near zero" in refused(widen)
+
+
+def test_limits_in_the_wrong_order_fail() -> None:
+    def swap(data: dict[str, Any]) -> None:
+        dof = link(data, "torso")["joint"]["dofs"][1]
+        dof["lower"], dof["upper"] = dof["upper"], dof["lower"]
+
+    assert "abdomen_y: lower 90.0 deg is not below upper -60.0 deg" in refused(swap)
+
+
+def test_overlapping_non_adjacent_colliders_fail() -> None:
+    def fatten(data: dict[str, Any]) -> None:
+        link(data, "left_thigh")["collider"]["radius"] = 0.2
+
+    assert "right_thigh and left_thigh overlap by" in refused(fatten)
+
+
+def test_inertia_that_is_not_positive_definite_fails() -> None:
+    def break_inertia(data: dict[str, Any]) -> None:
+        link(data, "head")["inertia"]["ixx"] = -1.0
+
+    assert "head: principal moment" in refused(break_inertia)
+
+
+def test_inertia_that_breaks_the_triangle_inequality_fails() -> None:
+    def break_inertia(data: dict[str, Any]) -> None:
+        inertia = link(data, "head")["inertia"]
+        inertia["izz"] = 3 * (inertia["ixx"] + inertia["iyy"])
+
+    assert "head: principal moments" in refused(break_inertia)
+
+
+def test_a_second_root_fails() -> None:
+    def cut(data: dict[str, Any]) -> None:
+        torso = link(data, "torso")
+        torso["parent"], torso["joint"] = None, None
+
+    assert "2 root Links: pelvis, torso" in refused(cut)
