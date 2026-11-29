@@ -47,6 +47,14 @@ def run_evaluate(*, task: str, checkpoint: Path) -> int:
             f"{result.upright_envs} of {result.envs} envs upright for {result.seconds:g} s "
             f"{condition}: {result.upright_fraction:.1%}"
         )
+    print(f"Torque         {results[0].torque_rule}")
+    print(f"{'Joint':<18}{'peak N m':>12}{'RMS N m':>12}{'peak, pushes':>16}{'RMS, pushes':>14}")
+    calm, pushed = results
+    for joint in calm.torque_peak_n_m:
+        print(
+            f"{joint:<18}{calm.torque_peak_n_m[joint]:>12.1f}{calm.torque_rms_n_m[joint]:>12.1f}"
+            f"{pushed.torque_peak_n_m[joint]:>16.1f}{pushed.torque_rms_n_m[joint]:>14.1f}"
+        )
     print(f"Results        {out_dir.relative_to(REPO_ROOT).as_posix()}")
     return 0
 

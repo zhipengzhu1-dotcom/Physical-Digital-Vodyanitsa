@@ -28,6 +28,9 @@ def evaluation(**changes: Any) -> Evaluation:
         "pushes_applied": 735,
         "initial_state_rule": INITIAL_STATE_RULE,
         "upright_rule": UPRIGHT_RULE,
+        "torque_peak_n_m": {"right_knee": 210.0},
+        "torque_rms_n_m": {"right_knee": 60.0},
+        "torque_rule": "peak and RMS while upright",
     }
     return Evaluation(**(fields | changes))
 

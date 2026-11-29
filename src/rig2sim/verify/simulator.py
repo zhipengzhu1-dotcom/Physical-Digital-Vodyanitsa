@@ -27,6 +27,13 @@ TASKS = {
         iterations=400,
         seed=42,
     ),
+    "stock-driven": Task(
+        gym_id="Rig2sim-Humanoid-AMP-Dance-DrivenHinges-Direct",
+        rl_library="skrl",
+        algorithm="AMP",
+        iterations=400,
+        seed=42,
+    ),
 }
 
 

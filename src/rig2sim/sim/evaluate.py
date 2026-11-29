@@ -20,6 +20,7 @@ from rig2sim.core.evaluation import (
     INITIAL_STATE_RULE,
     PUSH_INTERVAL_S,
     PUSH_SPEED_M_S,
+    TORQUE_RULE,
     UPRIGHT_RULE,
     Evaluation,
 )
@@ -47,6 +48,8 @@ def main() -> None:
         resolve_skrl_agent_cfg_entry_point,
     )
     from isaaclab_tasks.utils import resolve_task_config
+
+    import rig2sim.sim.tasks  # noqa: F401  (registers this repo's tasks)
 
     env_cfg, agent_cfg = resolve_task_config(
         args.task,
@@ -101,6 +104,10 @@ def main() -> None:
         reset = torch.zeros(task.num_envs, dtype=torch.bool, device=task.device)
         next_push = uniform(PUSH_INTERVAL_S, task.num_envs)
         applied = 0
+        joints = robot.data.joint_names
+        torque_peak = torch.zeros(len(joints), device=task.device)
+        torque_squares = torch.zeros(len(joints), device=task.device)
+        torque_samples = 0
         with torch.no_grad():
             for step in range(steps):
                 due = (step * task.step_dt >= next_push).nonzero(as_tuple=True)[0]
@@ -114,6 +121,11 @@ def main() -> None:
                 reset |= (terminated | truncated).view(-1)
                 height = robot.data.body_pos_w.torch[:, task.ref_body_index, 2]
                 upright &= height >= env_cfg.termination_height
+                torque = robot.actuators.applied_effort.torch[upright].abs()
+                if len(torque):
+                    torque_peak = torch.maximum(torque_peak, torque.max(dim=0).values)
+                    torque_squares += (torque**2).sum(dim=0)
+                    torque_samples += len(torque)
         if reset.any():
             raise SystemExit(f"{int(reset.sum())} envs reset during the measurement")
         result = Evaluation(
@@ -129,6 +141,15 @@ def main() -> None:
             pushes_applied=applied,
             initial_state_rule=INITIAL_STATE_RULE,
             upright_rule=UPRIGHT_RULE,
+            torque_peak_n_m=dict(zip(joints, torque_peak.tolist(), strict=True)),
+            torque_rms_n_m=dict(
+                zip(
+                    joints,
+                    (torque_squares / max(torque_samples, 1)).sqrt().tolist(),
+                    strict=True,
+                )
+            ),
+            torque_rule=TORQUE_RULE,
         )
         args.out.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
         print(f"[evaluate] {result.model_dump_json()}")

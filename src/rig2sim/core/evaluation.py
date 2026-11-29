@@ -28,6 +28,11 @@ UPRIGHT_RULE: Final = (
     "termination height at every control step. Early termination and the episode time limit "
     "are off, so no env resets during the measurement."
 )
+TORQUE_RULE: Final = (
+    "Per joint, over every env at every control step while it is upright: the largest absolute "
+    "torque and the root mean square. The torque is Isaac Lab's actuator effort, the PD law "
+    "evaluated at the last physics step of the control step; PhysX applies the drive implicitly."
+)
 
 
 class Evaluation(Frozen):
@@ -45,6 +50,9 @@ class Evaluation(Frozen):
     pushes_applied: NonNegativeInt
     initial_state_rule: str
     upright_rule: str
+    torque_peak_n_m: dict[str, float]
+    torque_rms_n_m: dict[str, float]
+    torque_rule: str
 
     @model_validator(mode="after")
     def _counts_fit(self) -> Self:

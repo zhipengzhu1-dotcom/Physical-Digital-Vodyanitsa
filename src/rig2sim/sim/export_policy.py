@@ -47,6 +47,8 @@ def main() -> None:
     )
     from isaaclab_tasks.utils import resolve_task_config
 
+    import rig2sim.sim.tasks  # noqa: F401  (registers this repo's tasks)
+
     env_cfg, agent_cfg = resolve_task_config(
         args.task,
         resolve_skrl_agent_cfg_entry_point(None, args.algorithm),

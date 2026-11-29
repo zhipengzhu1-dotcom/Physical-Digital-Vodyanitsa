@@ -16,6 +16,8 @@ import torch
 from isaaclab_rl.entrypoints import run_train_cli
 from skrl.agents.torch.amp import AMP
 
+import rig2sim.sim.tasks  # noqa: F401  (registers this repo's tasks)
+
 STYLE_REWARD_TAG = "Reward / Style reward (mean)"
 
 
