@@ -38,6 +38,8 @@ class StackPin(Frozen):
     python: PatchVersionPin
     nvidia_driver: VersionPin
     blender: PatchVersionPin
+    mmd_tools: PatchVersionPin
+    """The Blender extension that loads the PMX SourceAsset for intake."""
 
 
 class ObservedStack(Frozen):
@@ -52,6 +54,7 @@ class ObservedStack(Frozen):
     python: str
     nvidia_driver: str | None
     blender: str | None
+    mmd_tools: str | None
 
 
 def load_stack_pin(path: Path) -> StackPin:
@@ -63,7 +66,8 @@ def find_drift(pin: StackPin, observed: ObservedStack, *, gpu_required: bool) ->
     """Describe every place where the observed stack differs from the pin.
 
     A host without an NVIDIA driver, or without Isaac Lab installed, is drift only when the tier
-    needs the GPU. No tier needs Blender yet, so a host without Blender is never drift.
+    needs the GPU. A host without Blender or MMD Tools is never drift: intake skips the VisualRig
+    there.
     """
     expected_and_found: list[tuple[str, str, str | None]] = [
         (
@@ -91,6 +95,8 @@ def find_drift(pin: StackPin, observed: ObservedStack, *, gpu_required: bool) ->
         )
     if observed.blender is not None:
         expected_and_found.append(("Blender", pin.blender.version, observed.blender))
+    if observed.mmd_tools is not None:
+        expected_and_found.append(("MMD Tools", pin.mmd_tools.version, observed.mmd_tools))
     return [
         f"{component}: pinned {expected}, found {found or 'none on this host'}"
         for component, expected, found in expected_and_found

@@ -13,6 +13,7 @@ from rig2sim.core.clip import ClipFraming, judge_framing
 from rig2sim.core.export import ExportedPolicySpec, judge_export
 from rig2sim.core.perf import (
     PerfRecord,
+    RecordedStack,
     append_record,
     baseline_runs,
     baseline_s_per_1000_steps,
@@ -115,7 +116,7 @@ def run_train(*, task: str, num_envs: int, rebaseline_reason: str | None, clip: 
         pre_launch_gpu_utilisation=load.utilisation_percent,
         vram_samples=vram.samples,
         gpu=gpu.name,
-        stack=pin,
+        stack=RecordedStack.of(pin),
         git_commit=git_commit(),
         rebaseline_reason=rebaseline_reason,
         noise=tuple(noise),
@@ -319,7 +320,8 @@ def _print_summary(
             "StackPin",
             f"Isaac Lab {pin.isaaclab.version} ({pin.isaaclab.commit[:7]}), "
             f"Isaac Sim {pin.isaacsim.version}, Python {pin.python.version}, "
-            f"NVIDIA driver {pin.nvidia_driver.version}, Blender {pin.blender.version}",
+            f"NVIDIA driver {pin.nvidia_driver.version}, Blender {pin.blender.version}, "
+            f"MMD Tools {pin.mmd_tools.version}",
         ),
         ("Task", f"{spec.gym_id}, {spec.rl_library} {spec.algorithm}, seed {record.seed}"),
         (

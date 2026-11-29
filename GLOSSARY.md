@@ -24,7 +24,7 @@
 | `Rollout` | Recorded `Link` poses over time from running a `Policy`. | `core/rollout.py: Rollout` | trajectory, playback, animation |
 | `Bake` | `Rollout` to keyframes on the `VisualRig`. That direction only. | `blender/bake.py` | retarget, apply |
 | `SecondaryMotion` | Hair, skirt, sleeve or tail motion computed at render time from the baked animation. Outside the `PhysicsProxy` unless CONTRACT.md promotes it. | `blender/secondary.py` | soft body, jiggle physics |
-| `StackPin` | Exact versions of Isaac Lab, Isaac Sim, Python, NVIDIA driver and Blender. | `stack.toml`, checked by `verify fast` | "latest" |
+| `StackPin` | Exact versions of Isaac Lab, Isaac Sim, Python, NVIDIA driver, Blender and MMD Tools, the Blender extension intake loads the PMX with. | `stack.toml`, checked by `verify fast` | "latest" |
 | `Invariant` | Something that holds in every state, with a test that fails when it does not. | `tests/invariants/` | 尽量保证, "should" |
 | `Hard Constraint` | A rule blocked by architecture, types, lint or tests. | `pyproject.toml` (ruff, pyright, import-linter), `tests/` | a rule that exists only in a prompt |
 

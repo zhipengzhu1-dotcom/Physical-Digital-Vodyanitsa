@@ -51,7 +51,7 @@ Paths:
 
 ## 7. Stack and platform
 - Windows 11, native shell. Isaac Sim does not run under WSL2. There is no `make`; use `uv run`.
-- `StackPin` lives in `stack.toml`: Isaac Lab 3.0 (`release/3.0.0`, pinned commit), the Isaac Sim version that commit declares, Python 3.12, the NVIDIA driver the last passing `verify train` ran on, and one Blender version. `verify fast` fails when a pin drifts. If rendering or startup breaks on that driver, fall back to 595.97.
+- `StackPin` lives in `stack.toml`: Isaac Lab 3.0 (`release/3.0.0`, pinned commit), the Isaac Sim version that commit declares, Python 3.12, the NVIDIA driver the last passing `verify train` ran on, one Blender version, and the MMD Tools version intake loads the PMX with. `verify fast` fails when a pin drifts, and rebuilds `build/intake/` when the StackPin, `assets/MANIFEST.sha256` or the intake code changes. If rendering or startup breaks on that driver, fall back to 595.97.
 - Use the Isaac Lab 3.0 API only. Most public examples are 2.x and wrong here:
   - Quaternions are XYZW. Identity is `(0, 0, 0, 1)`.
   - `.data.*` returns a `ProxyArray`. Take `.torch` or `.warp` explicitly.

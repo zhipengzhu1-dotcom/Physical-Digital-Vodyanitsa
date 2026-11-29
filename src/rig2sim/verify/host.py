@@ -37,6 +37,7 @@ def observe_stack(pin: StackPin) -> ObservedStack:
         python=platform.python_version(),
         nvidia_driver=gpu.driver if gpu else None,
         blender=_blender_version(pin.blender.version),
+        mmd_tools=_mmd_tools_version(pin.blender.version),
     )
 
 
@@ -92,6 +93,23 @@ def _blender_version(pinned: str) -> str | None:
     if match is None:
         raise RuntimeError(f"{executable} --version printed no Blender version:\n{output}")
     return match.group(1)
+
+
+def _mmd_tools_version(pinned_blender: str) -> str | None:
+    """The version in the manifest of every MMD Tools extension the pinned Blender series has
+    installed for this user, or None when it has none. Two different versions show as both."""
+    app_data = os.environ.get("APPDATA")
+    if app_data is None:
+        return None
+    series = ".".join(pinned_blender.split(".")[:2])
+    extensions = Path(app_data) / "Blender Foundation" / "Blender" / series / "extensions"
+    versions = sorted(
+        {
+            _load_toml(manifest)["version"]
+            for manifest in extensions.glob("*/mmd_tools/blender_manifest.toml")
+        }
+    )
+    return " and ".join(versions) or None
 
 
 def blender_executable(pinned: str) -> Path | None:

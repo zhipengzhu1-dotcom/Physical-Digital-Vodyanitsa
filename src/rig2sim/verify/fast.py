@@ -56,11 +56,13 @@ def _stack_pin_holds() -> bool:
         print(
             f"Isaac Lab {pin.isaaclab.version} ({pin.isaaclab.commit[:7]}), "
             f"Isaac Sim {pin.isaacsim.version}, Python {pin.python.version}, "
-            f"NVIDIA driver {pin.nvidia_driver.version}, Blender {pin.blender.version}: no drift"
+            f"NVIDIA driver {pin.nvidia_driver.version}, Blender {pin.blender.version}, "
+            f"MMD Tools {pin.mmd_tools.version}: no drift"
         )
     for component, found in (
         ("NVIDIA driver", observed.nvidia_driver),
         ("Blender", observed.blender),
+        ("MMD Tools", observed.mmd_tools),
         ("Isaac Lab", observed.isaacsim_declared_by_isaaclab),
     ):
         if found is None:

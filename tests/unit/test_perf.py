@@ -11,6 +11,7 @@ from hypothesis import strategies as st
 
 from rig2sim.core.perf import (
     PerfRecord,
+    RecordedStack,
     append_record,
     baseline_runs,
     baseline_s_per_1000_steps,
@@ -18,7 +19,6 @@ from rig2sim.core.perf import (
     judge,
     load_history,
 )
-from rig2sim.core.stack import StackPin
 from rig2sim.core.thresholds import (
     BASELINE_RUNS,
     MAX_PEAK_VRAM_MIB,
@@ -27,16 +27,19 @@ from rig2sim.core.thresholds import (
     SPEED_TOLERANCE,
 )
 
-PIN = StackPin.model_validate(
+PIN = RecordedStack.model_validate(
     {
         "isaaclab": {"version": "3.0.0", "commit": "39394453ceaac256349ad822e675a93485373667"},
         "isaacsim": {"version": "6.2.0.0"},
         "python": {"version": "3.12.14"},
         "nvidia_driver": {"version": "610.88"},
         "blender": {"version": "5.2.3"},
+        "mmd_tools": {"version": "4.5.14"},
     }
 )
-OTHER_PIN = StackPin.model_validate(PIN.model_dump() | {"nvidia_driver": {"version": "595.97"}})
+OTHER_PIN = RecordedStack.model_validate(
+    PIN.model_dump() | {"nvidia_driver": {"version": "595.97"}}
+)
 
 
 def record(**changes: Any) -> PerfRecord:
@@ -143,6 +146,18 @@ def test_runs_of_another_measurement_or_stack_pin_do_not_set_the_baseline(
 ) -> None:
     history = runs(96.0, 94.0, 100.0, 101.0, 102.0, **difference)
     assert baseline_runs(history, record()) == []
+
+
+@pytest.mark.parametrize(
+    "stack",
+    [
+        RecordedStack.model_validate(PIN.model_dump() | {"blender": {"version": "5.2.4"}}),
+        RecordedStack.model_validate(PIN.model_dump() | {"mmd_tools": None}),
+    ],
+)
+def test_runs_on_another_blender_side_pin_still_set_the_baseline(stack: RecordedStack) -> None:
+    history = runs(96.0, 94.0, 100.0, 101.0, 102.0, stack=stack)
+    assert baseline_runs(history, record()) == history
 
 
 def test_rebaseline_starts_the_baseline_again_from_that_run() -> None:

@@ -14,7 +14,7 @@ from pydantic import (
     model_validator,
 )
 
-from rig2sim.core.stack import Frozen, StackPin
+from rig2sim.core.stack import Frozen, IsaacLabPin, PatchVersionPin, StackPin, VersionPin
 from rig2sim.core.thresholds import (
     BASELINE_RUNS,
     MAX_PEAK_VRAM_MIB,
@@ -24,6 +24,30 @@ from rig2sim.core.thresholds import (
 )
 
 _DERIVED_FIELDS = ("env_steps_per_s", "s_per_1000_steps")
+
+
+class RecordedStack(Frozen):
+    """The StackPin a run was recorded at. Records from before MMD Tools became a pin have none."""
+
+    isaaclab: IsaacLabPin
+    isaacsim: VersionPin
+    python: PatchVersionPin
+    nvidia_driver: VersionPin
+    blender: PatchVersionPin
+    mmd_tools: PatchVersionPin | None = None
+
+    @classmethod
+    def of(cls, pin: StackPin) -> "RecordedStack":
+        return cls.model_validate(pin.model_dump())
+
+    def trains_like(self, other: "RecordedStack") -> bool:
+        """The same components run the training. Blender and MMD Tools never do."""
+        return (self.isaaclab, self.isaacsim, self.python, self.nvidia_driver) == (
+            other.isaaclab,
+            other.isaacsim,
+            other.python,
+            other.nvidia_driver,
+        )
 
 
 class PerfRecord(Frozen):
@@ -48,7 +72,7 @@ class PerfRecord(Frozen):
     """Mean GPU utilisation in percent over the seconds before launch."""
     vram_samples: PositiveInt
     gpu: str
-    stack: StackPin
+    stack: RecordedStack
     git_commit: str | None
     rebaseline_reason: str | None
     """Set by `verify train --rebaseline`: why the baseline starts again from this run."""
@@ -79,14 +103,13 @@ class PerfRecord(Frozen):
         return 1000 * self.train_wall_s / self.timesteps
 
     def is_comparable_to(self, other: "PerfRecord") -> bool:
-        """Same task, env count, steps and GPU, at the same StackPin."""
-        return (self.task_id, self.num_envs, self.timesteps, self.gpu, self.stack) == (
+        """Same task, env count, steps and GPU, on the same training stack."""
+        return (self.task_id, self.num_envs, self.timesteps, self.gpu) == (
             other.task_id,
             other.num_envs,
             other.timesteps,
             other.gpu,
-            other.stack,
-        )
+        ) and self.stack.trains_like(other.stack)
 
 
 def find_noise(gpu_utilisation: float, vram_in_use_mib: int) -> list[str]:

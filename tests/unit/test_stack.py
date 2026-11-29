@@ -15,6 +15,7 @@ PIN = StackPin.model_validate(
         "python": {"version": "3.12.14"},
         "nvidia_driver": {"version": "610.88"},
         "blender": {"version": "5.2.3"},
+        "mmd_tools": {"version": "4.5.14"},
     }
 )
 MATCHING = ObservedStack(
@@ -27,6 +28,7 @@ MATCHING = ObservedStack(
     python="3.12.14",
     nvidia_driver="610.88",
     blender="5.2.3",
+    mmd_tools="4.5.14",
 )
 
 
@@ -37,7 +39,8 @@ def write_stack_toml(directory: Path, *, python: str = "3.12.14", commit: str = 
         '[isaacsim]\nversion = "6.2.0.0"\n'
         f'[python]\nversion = "{python}"\n'
         '[nvidia_driver]\nversion = "610.88"\n'
-        '[blender]\nversion = "5.2.3"\n',
+        '[blender]\nversion = "5.2.3"\n'
+        '[mmd_tools]\nversion = "4.5.14"\n',
         encoding="utf-8",
     )
     return path
@@ -85,6 +88,7 @@ def test_matching_stack_has_no_drift() -> None:
         ("python", "3.12.12"),
         ("nvidia_driver", "595.97"),
         ("blender", "5.3.0"),
+        ("mmd_tools", "4.5.13"),
     ],
 )
 def test_each_drifted_component_is_reported(field: str, found: str) -> None:
@@ -105,6 +109,7 @@ def test_host_without_isaaclab_drifts_only_when_the_tier_needs_the_gpu() -> None
     assert len(find_drift(PIN, no_isaaclab, gpu_required=True)) == 1
 
 
-def test_host_without_blender_is_not_drift() -> None:
-    no_blender = MATCHING.model_copy(update={"blender": None})
-    assert find_drift(PIN, no_blender, gpu_required=True) == []
+@pytest.mark.parametrize("field", ["blender", "mmd_tools"])
+def test_host_without_blender_or_mmd_tools_is_not_drift(field: str) -> None:
+    missing = MATCHING.model_copy(update={field: None})
+    assert find_drift(PIN, missing, gpu_required=True) == []

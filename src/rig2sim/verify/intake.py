@@ -12,7 +12,7 @@ from rig2sim.core.intake import missing_limb_joints, render_report, validate_int
 from rig2sim.core.manifest import find_manifest_failures, parse_manifest
 from rig2sim.core.mesh import MeshStatistics
 from rig2sim.core.skeleton import VisualSkeleton
-from rig2sim.core.stack import load_stack_pin
+from rig2sim.core.stack import StackPin, load_stack_pin
 from rig2sim.verify.host import blender_executable
 from rig2sim.verify.process import run_logged, uv_executable
 from rig2sim.verify.repo import (
@@ -71,7 +71,7 @@ def intake_holds() -> bool:
         print("Blender: none on this host, so the intake was not validated")
         return True
 
-    inputs = _intake_inputs(pin.blender.version)
+    inputs = _intake_inputs(pin)
     if INTAKE_INPUTS.exists() and INTAKE_INPUTS.read_text(encoding="utf-8") == inputs:
         built = "reused, its inputs are unchanged"
     else:
@@ -113,12 +113,15 @@ def _read(name: str) -> str:
     return (INTAKE_DIR / name).read_text(encoding="utf-8")
 
 
-def _intake_inputs(blender_version: str) -> str:
-    """One hash over the SourceAsset, the pinned Blender version, and the code that runs in
-    Blender: the intake script and all of `core`."""
-    digest = hashlib.sha256(blender_version.encode())
+def _intake_inputs(pin: StackPin) -> str:
+    """One hash over the StackPin, the SourceAsset manifest, and the code that runs in Blender:
+    the intake script and all of `core`. A change to any of them rebuilds build/intake/.
+
+    The manifest stands for the SourceAssets: INV-01, the check before this one, fails when a
+    SourceAsset differs from it."""
+    digest = hashlib.sha256(pin.model_dump_json().encode())
     code = sorted((REPO_ROOT / "src" / "rig2sim" / "core").glob("*.py"))
-    for path in (VISUAL_RIG_SOURCE, INTAKE_SCRIPT, *code):
+    for path in (MANIFEST, INTAKE_SCRIPT, *code):
         digest.update(path.relative_to(REPO_ROOT).as_posix().encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()

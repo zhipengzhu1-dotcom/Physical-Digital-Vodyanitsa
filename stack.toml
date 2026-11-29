@@ -21,3 +21,7 @@ version = "610.88"
 
 [blender]
 version = "5.2.3"
+
+# The Blender extension that loads the PMX SourceAsset for intake.
+[mmd_tools]
+version = "4.5.14"
