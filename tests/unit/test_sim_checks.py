@@ -60,6 +60,7 @@ def described(proxy: PhysicsProxySpec, **changes: Any) -> ArticulationDescriptio
                 damping=dof.damping,
                 armature=dof.armature,
                 effort_limit=dof.effort_limit,
+                rest=dof.rest,
             )
             for link in proxy.links
             if link.joint
@@ -138,6 +139,7 @@ CHANGES: list[tuple[str, Change, str]] = [
     ("damping", lambda d: changed_dof(d, "neck_x", damping=1.0), "neck_x damping"),
     ("armature", lambda d: changed_dof(d, "neck_x", armature=1.0), "neck_x armature"),
     ("effort limit", lambda d: changed_dof(d, "neck_x", effort_limit=100.0), "neck_x effort"),
+    ("rest", lambda d: changed_dof(d, "left_shoulder_x", rest=0.0), "left_shoulder_x rest"),
     (
         "Collider radius",
         lambda d: changed_collider(d, "head", shape={"radius": 0.2}),

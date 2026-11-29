@@ -3,12 +3,18 @@
 C5 and INV-04: a PhysicsProxySpec that exists has passed every check in `proxy_checks`, so every
 file generated from one comes from a valid spec. Metres, kilograms, seconds, radians, Z-up.
 
-The Link frames are the world axes at rest, as in the stock humanoid, and each Link frame's
-origin is the anchor of the joint to its parent. The rest pose is the zero of every joint.
+Each Link frame's origin is the anchor of the joint to its parent. A DOF means what it means on
+the stock humanoid: at the zero pose, every joint at zero, each Link frame has the world axes and
+each segment points the way the stock humanoid's does, the limbs straight down and the trunk
+straight up. The VisualRig's rest pose is another set of DOF values, `Dof.rest`, which the
+PhysicsProxy spawns in. A 3-DOF joint's values are the components of one rotation vector, which
+is how PhysX reads them (`joint_rotation`).
 """
 
 import hashlib
 import math
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Annotated, Final, Literal, Self
 
 from pydantic import Field, NonNegativeFloat, PositiveFloat, PositiveInt, model_validator
@@ -27,6 +33,24 @@ FORWARD: Final[g.Vector] = (1.0, 0.0, 0.0)
 """The PhysicsProxy faces +x and its left is +y, as the stock humanoid does."""
 FRAME_AXES: Final[tuple[g.Vector, ...]] = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 AXIS_TOLERANCE: Final = 1e-6
+UP: Final[g.Vector] = (0.0, 0.0, 1.0)
+DOWN: Final[g.Vector] = (0.0, 0.0, -1.0)
+STOCK_SEGMENTS: Final[dict[str, tuple[str, g.Vector]]] = {
+    "torso": ("head", UP),
+    **{
+        f"{side}_{link}": (f"{side}_{child}", DOWN)
+        for side in ("right", "left")
+        for link, child in (
+            ("upper_arm", "lower_arm"),
+            ("lower_arm", "hand"),
+            ("thigh", "shin"),
+            ("shin", "foot"),
+        )
+    },
+}
+"""Segments by Link: the child Link whose anchor ends it, and the way it points at the stock
+humanoid's zero pose (humanoid_28.usd: every limb hangs straight down, and the neck stands
+straight above the abdomen joint)."""
 
 
 class Capsule(Frozen):
@@ -88,6 +112,9 @@ class Dof(Frozen):
     """kg m^2."""
     effort_limit: PositiveFloat | None
     """N m. None leaves the actuator unlimited, as every drive of the stock humanoid is."""
+    rest: float
+    """The DOF's value in the VisualRig's rest pose: Isaac Lab's default joint position, which
+    the PhysicsProxy spawns in and the SmokeTest holds."""
 
     @model_validator(mode="after")
     def _unit_axis(self) -> Self:
@@ -127,7 +154,7 @@ class Link(Frozen):
     name: str
     parent: str | None
     origin: g.Vector
-    """Where the Link frame sits at rest, in the world."""
+    """Where the Link frame sits at the zero pose, in the world, with the tree root at rest."""
     joint: Joint | None
     mass: PositiveFloat
     center_of_mass: g.Vector
@@ -178,6 +205,8 @@ def proxy_checks(spec: PhysicsProxySpec) -> tuple[Check, ...]:
         _masses(spec),
         _inertias(spec),
         _limits(spec),
+        _rest_within_limits(spec),
+        _zero_pose(spec),
         _colliders_disjoint(spec),
         _one_sided(spec),
         _flexion_direction(spec, "knee", "ankle", -1, "backward"),
@@ -277,8 +306,129 @@ def _limits(spec: PhysicsProxySpec) -> Check:
     )
 
 
+def _rest_within_limits(spec: PhysicsProxySpec) -> Check:
+    dofs = _dofs(spec)
+    return Check(
+        name="rest pose within the joint limits",
+        measured=", ".join(
+            f"{dof.name} {math.degrees(dof.rest):+.1f}" for _, dof in dofs if abs(dof.rest) > 0.01
+        )
+        + " deg; every other DOF within 0.6 deg of zero",
+        failures=tuple(
+            f"{dof.name}: rest {math.degrees(dof.rest):.1f} deg is outside "
+            f"{math.degrees(dof.lower):.1f} to {math.degrees(dof.upper):.1f} deg"
+            for _, dof in dofs
+            if not dof.lower <= dof.rest <= dof.upper
+        ),
+    )
+
+
+def _zero_pose(spec: PhysicsProxySpec) -> Check:
+    """Every segment points the stock humanoid's way at the zero pose."""
+    names = {link.name for link in spec.links}
+    worst = 0.0
+    failures: list[str] = []
+    for link, (child, direction) in STOCK_SEGMENTS.items():
+        if link not in names or child not in names:
+            failures.append(f"no {link} to {child} segment")
+            continue
+        segment = g.sub(spec.link(child).origin, spec.link(link).origin)
+        angle = math.acos(max(-1.0, min(1.0, g.dot(g.unit(segment), direction))))
+        worst = max(worst, angle)
+        if angle > AXIS_TOLERANCE:
+            failures.append(
+                f"{link} to {child} points {math.degrees(angle):.2f} deg away from the stock "
+                "humanoid's segment at the zero pose"
+            )
+    return Check(
+        name="zero pose is the stock humanoid's",
+        measured=f"limbs straight down and trunk straight up within {math.degrees(worst):.1e} deg",
+        failures=tuple(failures),
+    )
+
+
+def joint_rotation(joint: Joint, positions: Mapping[str, float]) -> g.Quaternion:
+    """The child Link frame in the parent's, about the anchor. PhysX reads a 3-DOF joint's
+    positions as one rotation vector in the parent frame, not as three turns in sequence:
+    measured on the stock humanoid at 256 random poses, 0.08 deg apart at worst."""
+    if joint.kind == "fixed":
+        return g.IDENTITY
+    vector = g.ORIGIN
+    for dof in joint.dofs:
+        vector = g.add(vector, g.scale(dof.axis, positions[dof.name]))
+    return g.from_rotation_vector(vector)
+
+
+def link_poses(
+    spec: PhysicsProxySpec,
+    positions: Mapping[str, float],
+    anchor: tuple[str, g.Pose] | None = None,
+) -> dict[str, g.Pose]:
+    """Every Link's pose in the world for these DOF positions. The tree root sits at its origin
+    with the world axes, unless `anchor` names a Link and the pose it must have."""
+    by_name = {link.name: link for link in spec.links}
+    poses: dict[str, g.Pose] = {}
+
+    def pose(name: str) -> g.Pose:
+        if name not in poses:
+            link = by_name[name]
+            if link.parent is None or link.joint is None:
+                poses[name] = (link.origin, g.IDENTITY)
+            else:
+                parent = by_name[link.parent]
+                position, rotation = pose(parent.name)
+                poses[name] = (
+                    g.add(position, g.rotate_by(rotation, g.sub(link.origin, parent.origin))),
+                    g.quat_multiply(rotation, joint_rotation(link.joint, positions)),
+                )
+        return poses[name]
+
+    for link in spec.links:
+        pose(link.name)
+    if anchor is None:
+        return poses
+    name, wanted = anchor
+    shift = g.compose(wanted, g.inverse(poses[name]))
+    return {name: g.compose(shift, found) for name, found in poses.items()}
+
+
+def rest_positions(spec: PhysicsProxySpec) -> dict[str, float]:
+    return {dof.name: dof.rest for _, dof in _dofs(spec)}
+
+
+def rest_poses(spec: PhysicsProxySpec) -> dict[str, g.Pose]:
+    """The VisualRig's rest pose, with the tree root at its origin."""
+    return link_poses(spec, rest_positions(spec))
+
+
+@dataclass(frozen=True)
+class OrientedBox:
+    center: g.Vector
+    half_extents: g.Vector
+    rotation: g.Quaternion
+
+
+Placed = Capsule | Sphere | OrientedBox
+"""A Collider in the world."""
+
+
+def place(collider: Collider, pose: g.Pose) -> Placed:
+    """The Collider of a Link at `pose`."""
+    if isinstance(collider, Capsule):
+        return collider.model_copy(
+            update={
+                "start": g.transform(pose, collider.start),
+                "end": g.transform(pose, collider.end),
+            }
+        )
+    if isinstance(collider, Sphere):
+        return collider.model_copy(update={"center": g.transform(pose, collider.center)})
+    return OrientedBox(g.transform(pose, collider.center), collider.half_extents, pose[1])
+
+
 def placed(link: Link) -> Collider:
-    """The Link's Collider in the world, at rest."""
+    """The Link's Collider in the world at the zero pose, where Link frames have the world
+    axes."""
     collider = link.collider
     if isinstance(collider, Capsule):
         return collider.model_copy(
@@ -294,18 +444,28 @@ def box_corners(box: Box) -> tuple[g.Vector, g.Vector]:
     return g.sub(box.center, box.half_extents), g.add(box.center, box.half_extents)
 
 
-def collider_distance(a: Collider, b: Collider) -> float:
-    """Distance between two Colliders in the same frame, with their Link frames aligned.
-    Negative when they overlap."""
+def collider_distance(a: Placed, b: Placed) -> float:
+    """Distance between two Colliders in the world. Negative when they overlap: minus the depth
+    of the overlap. Two boxes turned against each other give a lower bound when apart."""
     match a, b:
-        case Box(), Box():
-            return g.box_box_distance(*box_corners(a), *box_corners(b))
-        case Box(), _:
+        case OrientedBox(), OrientedBox():
+            inside = g.conjugate(a.rotation)
+            return g.box_box_separation(
+                a.half_extents,
+                b.half_extents,
+                g.rotate_by(inside, g.sub(b.center, a.center)),
+                g.quat_multiply(inside, b.rotation),
+            )
+        case OrientedBox(), _:
             return collider_distance(b, a)
-        case Sphere(), Box():
-            return g.point_box_distance(a.center, *box_corners(b)) - a.radius
-        case Capsule(), Box():
-            return g.segment_box_distance(a.start, a.end, *box_corners(b)) - a.radius
+        case Sphere(), OrientedBox():
+            low, high = g.scale(b.half_extents, -1), b.half_extents
+            return g.point_box_distance(_in_box(a.center, b), low, high) - a.radius
+        case Capsule(), OrientedBox():
+            low, high = g.scale(b.half_extents, -1), b.half_extents
+            return (
+                g.segment_box_distance(_in_box(a.start, b), _in_box(a.end, b), low, high) - a.radius
+            )
         case Sphere(), Sphere():
             return g.norm(g.sub(a.center, b.center)) - a.radius - b.radius
         case Sphere(), Capsule():
@@ -314,6 +474,10 @@ def collider_distance(a: Collider, b: Collider) -> float:
             return collider_distance(b, a)
         case Capsule(), Capsule():
             return g.segment_segment_distance(a.start, a.end, b.start, b.end) - a.radius - b.radius
+
+
+def _in_box(point: g.Vector, box: OrientedBox) -> g.Vector:
+    return g.rotate_by(g.conjugate(box.rotation), g.sub(point, box.center))
 
 
 def non_adjacent_pairs(spec: PhysicsProxySpec) -> list[tuple[Link, Link]]:
@@ -327,13 +491,18 @@ def non_adjacent_pairs(spec: PhysicsProxySpec) -> list[tuple[Link, Link]]:
 
 
 def _colliders_disjoint(spec: PhysicsProxySpec) -> Check:
+    poses = rest_poses(spec)
     distances = [
-        (collider_distance(placed(a), placed(b)), a.name, b.name)
+        (
+            collider_distance(place(a.collider, poses[a.name]), place(b.collider, poses[b.name])),
+            a.name,
+            b.name,
+        )
         for a, b in non_adjacent_pairs(spec)
     ]
     closest = min(distances, default=(math.inf, "", ""))
     return Check(
-        name="non-adjacent Colliders disjoint at rest",
+        name="non-adjacent Colliders disjoint in the rest pose",
         measured=f"closest pair {closest[1]} and {closest[2]}, {closest[0] * 1000:.1f} mm apart"
         if distances
         else "no non-adjacent pairs",

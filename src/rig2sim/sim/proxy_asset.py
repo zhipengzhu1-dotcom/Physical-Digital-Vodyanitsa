@@ -11,12 +11,13 @@ from isaaclab.utils import replace
 from isaaclab_assets import HUMANOID_28_CFG
 from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxCollisionCfg
 
-from rig2sim.core.proxy_spec import PhysicsProxySpec
+from rig2sim.core.proxy_spec import PhysicsProxySpec, rest_poses
 
 
 def proxy_articulation_cfg(usd: Path, spec: PhysicsProxySpec) -> ArticulationCfg:
-    """Spawned at rest: the articulation root at its rest origin and every joint at zero."""
-    root = spec.link(spec.articulation_root)
+    """Spawned in the rest pose: every DOF at its rest value, which Isaac Lab keeps as the
+    default joint position, and the articulation root where the rest pose puts it."""
+    position, rotation = rest_poses(spec)[spec.articulation_root]
     articulation = [
         replace(props, solver_position_iteration_count=spec.solver_position_iterations)
         if isinstance(props, PhysxArticulationCfg)
@@ -34,7 +35,13 @@ def proxy_articulation_cfg(usd: Path, spec: PhysicsProxySpec) -> ArticulationCfg
                 contact_offset=spec.contact_offset_m, rest_offset=0.0
             ),
         ),
-        init_state=ArticulationCfg.InitialStateCfg(pos=root.origin, joint_pos={".*": 0.0}),
+        init_state=ArticulationCfg.InitialStateCfg(
+            pos=position,
+            rot=rotation,
+            joint_pos={
+                dof.name: dof.rest for link in spec.links if link.joint for dof in link.joint.dofs
+            },
+        ),
         actuators={
             "body": ImplicitActuatorCfg(
                 joint_names_expr=[".*"],

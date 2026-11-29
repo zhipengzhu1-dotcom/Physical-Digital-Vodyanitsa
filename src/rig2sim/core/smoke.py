@@ -50,7 +50,7 @@ class SmokePhaseResult(Frozen):
     """Any NaN or infinite value in a Link pose, a Link velocity or a joint state."""
     max_link_speed_m_s: NonNegativeFloat
     max_joint_drift_rad: NonNegativeFloat
-    """From the rest pose, which is every joint at zero."""
+    """From the rest pose, every DOF at its rest value."""
     max_limit_overshoot_rad: NonNegativeFloat
     max_penetration_m: NonNegativeFloat
     settled_penetration_m: NonNegativeFloat

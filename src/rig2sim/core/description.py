@@ -27,7 +27,7 @@ class DescribedLink(Frozen):
     inertia: tuple[float, ...]
     """As Isaac Lab reports it: nine values, row by row."""
     origin: g.Vector
-    """World position of the Link frame at rest."""
+    """World position of the Link frame at the zero pose."""
     center_of_mass: g.Vector
     """In the Link frame."""
 
@@ -41,12 +41,14 @@ class DescribedDof(Frozen):
     armature: float
     effort_limit: float | None
     """None when unlimited: 1e30 or more."""
+    rest: float
+    """Isaac Lab's default joint position."""
 
 
 class DescribedCollider(Frozen):
     link: str
     collider: Collider
-    """In the world, at rest."""
+    """In the world, at the zero pose."""
     contact_offset_m: float | None
     """None when the stage leaves it to PhysX."""
 
@@ -173,6 +175,7 @@ def round_trip_differences(spec: PhysicsProxySpec, loaded: ArticulationDescripti
             compare(f"{dof.name} stiffness", dof.stiffness, got.stiffness)
             compare(f"{dof.name} damping", dof.damping, got.damping)
             compare(f"{dof.name} armature", dof.armature, got.armature)
+            compare(f"{dof.name} rest", dof.rest, got.rest)
             if dof.effort_limit != got.effort_limit:
                 differences.append(
                     f"{dof.name} effort limit: spec {dof.effort_limit}, "

@@ -100,6 +100,8 @@ def run_phase(
     device = robot.data.joint_pos.torch.device
     count = scene.num_envs
 
+    from isaaclab.utils.math import quat_mul
+
     pose = robot.data.default_root_pose.torch.clone()
     pose[:, :3] += scene.env_origins
     pose[:, 2] += ZERO_G_LIFT_M if zero_g else DROP_LIFT_M
@@ -108,8 +110,8 @@ def run_phase(
         heading = 2 * math.pi * torch.rand(count, generator=generator, device=device)
         tilt = DROP_MAX_TILT_RAD * torch.rand(count, generator=generator, device=device)
         half = tilt / 2
-        # XYZW: a turn by `tilt` about the horizontal axis at `heading`.
-        pose[:, 3:7] = torch.stack(
+        # XYZW: a turn by `tilt` about the horizontal axis at `heading`, after the rest pose.
+        turn = torch.stack(
             [
                 torch.cos(heading) * torch.sin(half),
                 torch.sin(heading) * torch.sin(half),
@@ -118,11 +120,12 @@ def run_phase(
             ],
             dim=-1,
         )
-    rest = torch.zeros_like(robot.data.joint_pos.torch)
+        pose[:, 3:7] = quat_mul(turn, pose[:, 3:7])
+    rest = robot.data.default_joint_pos.torch.clone()
     robot.write_root_link_pose_to_sim_index(root_pose=pose)
     robot.write_root_com_velocity_to_sim_index(root_velocity=torch.zeros(count, 6, device=device))
     robot.write_joint_position_to_sim_index(position=rest)
-    robot.write_joint_velocity_to_sim_index(velocity=rest)
+    robot.write_joint_velocity_to_sim_index(velocity=torch.zeros_like(rest))
     robot.actuators.target_command.set_position_index(value=rest)
     scene.write_data_to_sim()
 
@@ -163,7 +166,7 @@ def run_phase(
         )
         non_finite |= bool((~torch.isfinite(state)).any())
         max_speed = max(max_speed, float(speed.max()))
-        max_drift = max(max_drift, float(joint_pos.abs().max()))
+        max_drift = max(max_drift, float((joint_pos - rest).abs().max()))
         overshoot = torch.maximum(limits[..., 0] - joint_pos, joint_pos - limits[..., 1]).clamp(
             min=0
         )

@@ -56,12 +56,14 @@ def render_spec_report(
         "",
         "## DOFs",
         "",
-        "Limits and armature are the stock humanoid's. Stiffness and damping are the stock "
-        "humanoid's times mass times limb length against it (inferred). No effort limits: the "
-        "stock humanoid has none.",
+        "A DOF means what it means on the stock humanoid: zero is its zero pose, limbs straight "
+        "down. Rest is the VisualRig's rest pose. Limits and armature are the stock humanoid's. "
+        "Stiffness and damping are the stock humanoid's times mass times limb length against it "
+        "(inferred). No effort limits: the stock humanoid has none.",
         "",
-        "| DOF | Axis | Lower deg | Upper deg | Stiffness N m/rad | Damping N m s/rad | Armature |",
-        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: |",
+        "| DOF | Axis | Lower deg | Upper deg | Rest deg | Stiffness N m/rad | "
+        "Damping N m s/rad | Armature |",
+        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for link in spec.links:
         for dof in link.joint.dofs if link.joint else ():
@@ -71,6 +73,7 @@ def render_spec_report(
                     "(" + ", ".join(f"{value:+.3f}" for value in dof.axis) + ")",
                     f"{math.degrees(dof.lower):.0f}",
                     f"{math.degrees(dof.upper):.0f}",
+                    f"{math.degrees(dof.rest):+.1f}",
                     f"{dof.stiffness:.0f}",
                     f"{dof.damping:.0f}",
                     f"{dof.armature:g}",

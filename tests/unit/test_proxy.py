@@ -8,17 +8,21 @@ from typing import Any
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from proxy_rigs import body
+from proxy_rigs import body, posed
 from pydantic import ValidationError
+from visual_rigs import skeleton
 
+from rig2sim.core import geometry as g
 from rig2sim.core.bone_map import propose_bone_map
 from rig2sim.core.config import load_config
 from rig2sim.core.proxy import LinkFit, build_proxy, rigid_carrier
 from rig2sim.core.proxy_spec import (
     PhysicsProxySpec,
     collider_distance,
+    link_poses,
     non_adjacent_pairs,
-    placed,
+    place,
+    rest_poses,
 )
 from rig2sim.core.skeleton import Bone
 from rig2sim.verify.repo import CONFIG
@@ -52,6 +56,13 @@ def build(
     return build_proxy(rig, propose_bone_map(rig), vertices, PROXY.model_copy(update=changes))
 
 
+def rest_gap(spec: PhysicsProxySpec, a: str, b: str) -> float:
+    poses = rest_poses(spec)
+    return collider_distance(
+        place(spec.link(a).collider, poses[a]), place(spec.link(b).collider, poses[b])
+    )
+
+
 def test_the_proxy_has_the_stock_humanoids_links_and_dof_names() -> None:
     spec, _ = build()
     assert [link.name for link in spec.links] == STOCK_LINKS
@@ -70,16 +81,71 @@ def test_a_plausible_body_gives_a_spec_that_passes_every_check(
 ) -> None:
     spec, _ = build(limb_radius, arm_drop_deg, total_mass_kg=total_mass_kg)
     assert math.isclose(sum(link.mass for link in spec.links), total_mass_kg)
-    closest = min(collider_distance(placed(a), placed(b)) for a, b in non_adjacent_pairs(spec))
+    closest = min(rest_gap(spec, a.name, b.name) for a, b in non_adjacent_pairs(spec))
     assert closest >= PROXY.rest_clearance_m * 0.999
+    shoulder = spec.link("left_upper_arm").joint
+    assert shoulder is not None
+    assert math.degrees(shoulder.dofs[0].rest) == pytest.approx(90 - arm_drop_deg, abs=1e-6)
 
 
 def test_touching_feet_are_parted_to_the_clearance() -> None:
     """The synthetic feet overlap by 1 cm at rest."""
     spec, fits = build()
-    gap = collider_distance(placed(spec.link("left_foot")), placed(spec.link("right_foot")))
+    gap = rest_gap(spec, "left_foot", "right_foot")
     assert gap == pytest.approx(PROXY.rest_clearance_m, rel=1e-3)
     assert {fit.link: fit for fit in fits}["left_foot"].shrunk_m > 0
+
+
+def test_the_rest_pose_puts_every_link_on_its_bone() -> None:
+    """Forward kinematics at the rest values lands each Link frame on the head of the bone that
+    moves it, as the VisualRig stands, turned to face +x."""
+    rig, _ = body()
+    spec, _ = build()
+    heads = {bone.name: bone.head for bone in rig.bones}
+    poses = rest_poses(spec)
+    for link, bone in (
+        ("left_lower_arm", "左ひじ"),
+        ("left_hand", "左手首"),
+        ("right_foot", "右足首D"),
+    ):
+        x, y, z = heads[bone]
+        assert g.norm(g.sub(poses[link][0], (-y, x, z))) < 1e-9
+
+
+def test_at_zero_the_arms_hang_straight_down_as_on_the_stock_humanoid() -> None:
+    spec, _ = build()
+    zero = link_poses(spec, dict.fromkeys(STOCK_DOFS, 0.0))
+    shoulder, hand = zero["right_upper_arm"][0], zero["right_hand"][0]
+    assert hand[0] == pytest.approx(shoulder[0], abs=1e-9)
+    assert hand[1] == pytest.approx(shoulder[1], abs=1e-9)
+    assert hand[2] < shoulder[2]
+
+
+def test_a_three_dof_joint_turns_by_one_rotation_vector() -> None:
+    """Ninety degrees about x and ninety about y at once is one turn of 127 degrees about the
+    diagonal, not x then y."""
+    spec, _ = build()
+    positions = dict.fromkeys(STOCK_DOFS, 0.0) | {
+        "neck_x": math.pi / 2,
+        "neck_y": math.pi / 2,
+    }
+    turn = g.quat_multiply(
+        g.conjugate(link_poses(spec, positions)["torso"][1]), link_poses(spec, positions)["head"][1]
+    )
+    assert g.rotation_vector(turn) == pytest.approx((math.pi / 2, math.pi / 2, 0.0))
+
+
+def test_a_knee_bent_sideways_in_the_rest_pose_is_refused() -> None:
+    """Knees moved 5 mm outward bend each leg 1.4 deg in the frontal plane, which a knee
+    hinge could only make with the thigh twisted a quarter turn."""
+    kinked = [
+        (name, parent, (math.copysign(0.06, head[0]), 0.0, head[2]) if "ひざ" in name else head, n)
+        for name, parent, head, n in posed(26.6)
+    ]
+    rig = skeleton(kinked)
+    _, vertices = body()
+    with pytest.raises(ValueError, match=r"knee: the rest pose bends it 1\.4 deg, 90 deg away"):
+        build_proxy(rig, propose_bone_map(rig), vertices, PROXY)
 
 
 def test_simulated_hair_is_left_out_of_the_head() -> None:
@@ -159,6 +225,21 @@ def test_limits_in_the_wrong_order_fail() -> None:
         dof["lower"], dof["upper"] = dof["upper"], dof["lower"]
 
     assert "abdomen_y: lower 90.0 deg is not below upper -60.0 deg" in refused(swap)
+
+
+def test_a_rest_value_outside_the_limits_fails() -> None:
+    def bend(data: dict[str, Any]) -> None:
+        link(data, "left_shin")["joint"]["dofs"][0]["rest"] = math.radians(-10)
+
+    assert "left_knee: rest -10.0 deg is outside 0.0 to 160.0 deg" in refused(bend)
+
+
+def test_a_zero_pose_off_the_stock_humanoids_fails() -> None:
+    def splay(data: dict[str, Any]) -> None:
+        x, y, z = link(data, "left_hand")["origin"]
+        link(data, "left_hand")["origin"] = (x, y + 0.1, z)
+
+    assert "left_lower_arm to left_hand points" in refused(splay)
 
 
 def test_overlapping_non_adjacent_colliders_fail() -> None:

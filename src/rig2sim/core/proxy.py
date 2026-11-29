@@ -3,9 +3,10 @@
 The PhysicsProxy has the stock humanoid's topology: its Link names, joint names and kinds, and
 DOF names, so the stock task and the stock clip find what they look for. Its geometry is the
 VisualRig's: joints sit at the heads of the bones the BoneMap names, turned to face +x, and each
-Link's Collider is fitted to the vertices that ride rigidly on its joint. Its zero pose is the
-VisualRig's rest pose, because the stock zero pose, arms straight down, would put this VisualRig's
-forearms inside its hips.
+Link's Collider is fitted to the vertices that ride rigidly on its joint. Its DOFs mean what the
+stock humanoid's mean: at the zero pose the limbs hang straight down and the trunk stands straight
+up, so stock limits and stock clip values carry over. The VisualRig's rest pose, arms out in an
+A, becomes the DOFs' rest values.
 """
 
 import itertools
@@ -18,7 +19,9 @@ from rig2sim.core.bone_map import BoneMap, CanonicalJoint
 from rig2sim.core.config import JointConfig, ProxyConfig
 from rig2sim.core.mesh import DominantVertices
 from rig2sim.core.proxy_spec import (
+    DOWN,
     FORWARD,
+    UP,
     Box,
     Capsule,
     Collider,
@@ -29,8 +32,8 @@ from rig2sim.core.proxy_spec import (
     Link,
     PhysicsProxySpec,
     Sphere,
-    box_corners,
     collider_distance,
+    place,
 )
 from rig2sim.core.skeleton import Bone, VisualSkeleton
 from rig2sim.core.units import angular_gain_from_usd, radians_from_usd
@@ -157,6 +160,13 @@ ARTICULATION_ROOT: Final = "torso"
 
 MIN_LINK_VERTICES: Final = 20
 """A Collider fitted to fewer vertices than this would not describe the Link."""
+HINGE_AXIS: Final = g.unit(g.cross(FORWARD, DOWN))
+"""A knee or elbow turns about the Link's left, +y, as the stock humanoid's do."""
+STRAIGHT_RAD: Final = 1e-7
+"""A rest bend under this is rounding, and leaves the twist that would follow it undefined."""
+MAX_REST_TWIST_RAD: Final = math.radians(45)
+"""How far an upper arm or thigh may twist about itself to put the rest pose's elbow or knee bend
+in the hinge's plane. Guessed. The VisualRig needs 2.6 deg at the hips and 0 at the shoulders."""
 MIN_COLLIDER_SIZE_M: Final = 0.005
 """Shrinking a Collider to clear its neighbours may not take a radius or half extent below
 this. A Link that needs more has a Collider in the wrong place."""
@@ -187,31 +197,42 @@ def build_proxy(
     config: ProxyConfig,
 ) -> tuple[PhysicsProxySpec, tuple[LinkFit, ...]]:
     anchors = _anchors(skeleton, bone_map, config)
-    points = _link_vertices(skeleton, bone_map, vertices, config)
-    ends = {
-        plan.link: anchors[plan.child] if plan.child else anchors[plan.link] for plan in STOCK_LINKS
+    rotations = _rest_rotations(anchors, config)
+    origins = _zero_origins(anchors, rotations)
+    rest = {plan.link: (anchors[plan.link], rotations[plan.link]) for plan in STOCK_LINKS}
+    points = {
+        link: [g.rotate_by(g.conjugate(rotations[link]), g.sub(p, anchors[link])) for p in located]
+        for link, located in _link_vertices(skeleton, bone_map, vertices, config).items()
     }
-    fitted = {
-        plan.link: _fit(plan, anchors[plan.link], ends[plan.link], points[plan.link], config)
+    ends = {
+        plan.link: g.sub(origins[plan.child], origins[plan.link]) if plan.child else g.ORIGIN
         for plan in STOCK_LINKS
     }
-    placed = _clear(fitted, config.rest_clearance_m)
+    fitted = {
+        plan.link: _fit(plan, g.ORIGIN, ends[plan.link], points[plan.link], config)
+        for plan in STOCK_LINKS
+    }
+    placed = _clear(fitted, rest, config.rest_clearance_m)
     # The published fractions are rounded and sum to 0.9999. The total is what the config declares.
     fraction_sum = sum(config.mass_fractions[plan.segment] for plan in STOCK_LINKS)
     links: list[Link] = []
     for plan in STOCK_LINKS:
-        origin = anchors[plan.link]
-        collider = _local(placed[plan.link], origin)
+        collider = placed[plan.link]
         mass = config.total_mass_kg * config.mass_fractions[plan.segment] / fraction_sum
         center, inertia = _mass_properties(collider, mass)
+        turn_from_parent = (
+            g.IDENTITY
+            if plan.parent is None
+            else g.quat_multiply(g.conjugate(rotations[plan.parent]), rotations[plan.link])
+        )
         links.append(
             Link(
                 name=plan.link,
                 parent=plan.parent,
-                origin=origin,
+                origin=origins[plan.link],
                 joint=None
                 if plan.kind is None
-                else _joint(plan, origin, ends[plan.link], config, anchors),
+                else _joint(plan, ends[plan.link], turn_from_parent, config, anchors),
                 mass=mass,
                 center_of_mass=center,
                 inertia=inertia,
@@ -238,10 +259,82 @@ def build_proxy(
     return spec, fits
 
 
+def _rest_rotations(anchors: dict[str, g.Vector], config: ProxyConfig) -> dict[str, g.Quaternion]:
+    """Each Link frame's rotation from the zero pose to the rest pose, in the world.
+
+    The trunk turns its neck-over-abdomen line onto the VisualRig's, and each arm and leg turns
+    its two segments onto the VisualRig's exactly: the upper segment by its direction and the
+    twist that puts the lower one in the hinge's plane, the lower one by the hinge. The pelvis,
+    head and feet keep the world axes at rest, upright, level and flat, and a hand rides on its
+    forearm."""
+    rotations: dict[str, g.Quaternion] = {
+        "pelvis": g.IDENTITY,
+        "head": g.IDENTITY,
+        "torso": g.between(UP, g.sub(anchors["head"], anchors["torso"])),
+    }
+    for side in ("right", "left"):
+        for upper, lower, end, hinge in (
+            ("upper_arm", "lower_arm", "hand", "elbow"),
+            ("thigh", "shin", "foot", "knee"),
+        ):
+            settings = config.joints[CanonicalJoint(f"{side}_{hinge}")]
+            flexion = 1 if abs(settings.upper_deg[0]) > abs(settings.lower_deg[0]) else -1
+            first, second, third = (anchors[f"{side}_{name}"] for name in (upper, lower, end))
+            turned, angle = _hinged(
+                g.sub(second, first), g.sub(third, second), flexion, f"{side}_{hinge}"
+            )
+            rotations[f"{side}_{upper}"] = turned
+            rotations[f"{side}_{lower}"] = g.quat_multiply(
+                turned, g.from_axis_angle(HINGE_AXIS, angle)
+            )
+        rotations[f"{side}_hand"] = rotations[f"{side}_lower_arm"]
+        rotations[f"{side}_foot"] = g.IDENTITY
+    return rotations
+
+
+def _hinged(
+    upper: g.Vector, lower: g.Vector, flexion: int, hinge: str
+) -> tuple[g.Quaternion, float]:
+    """The upper segment's rotation from hanging straight down, and the hinge angle, that put two
+    segments of a limb along `upper` and `lower`. The hinge bends toward `flexion`'s side, and
+    the upper segment twists about itself to bring the bend into the hinge's plane. A bend that
+    needs more than MAX_REST_TWIST_RAD of twist is mostly sideways, which a hinge cannot make."""
+    swing = g.between(DOWN, upper)
+    seen = g.rotate_by(g.conjugate(swing), g.unit(lower))
+    angle = flexion * math.atan2(math.hypot(seen[0], seen[1]), -seen[2])
+    if abs(angle) < STRAIGHT_RAD:
+        return swing, 0.0
+    bent = g.rotate_by(g.from_axis_angle(HINGE_AXIS, angle), DOWN)
+    twist = math.remainder(math.atan2(seen[1], seen[0]) - math.atan2(bent[1], bent[0]), math.tau)
+    if abs(twist) > MAX_REST_TWIST_RAD:
+        raise ValueError(
+            f"{hinge}: the rest pose bends it {math.degrees(abs(angle)):.1f} deg, "
+            f"{math.degrees(abs(twist)):.0f} deg away from the way it flexes, which a hinge about "
+            "the Link's left cannot do"
+        )
+    return g.quat_multiply(swing, g.from_axis_angle(UP, twist)), angle
+
+
+def _zero_origins(
+    anchors: dict[str, g.Vector], rotations: dict[str, g.Quaternion]
+) -> dict[str, g.Vector]:
+    """Where each Link frame sits with every joint at zero and the pelvis where it rests."""
+    origins: dict[str, g.Vector] = {}
+    for plan in STOCK_LINKS:
+        if plan.parent is None:
+            origins[plan.link] = anchors[plan.link]
+        else:
+            offset = g.sub(anchors[plan.link], anchors[plan.parent])
+            origins[plan.link] = g.add(
+                origins[plan.parent], g.rotate_by(g.conjugate(rotations[plan.parent]), offset)
+            )
+    return origins
+
+
 def _anchors(
     skeleton: VisualSkeleton, bone_map: BoneMap, config: ProxyConfig
 ) -> dict[str, g.Vector]:
-    """Where each Link frame sits at rest: the head of the bone that moves it."""
+    """Where each joint sits in the rest pose: the head of the bone that moves its Link."""
     anchors: dict[str, g.Vector] = {}
     for plan in STOCK_LINKS:
         if plan.joint is None:
@@ -301,8 +394,8 @@ def _descends_from(name: str, ancestor: str, bones: dict[str, Bone]) -> bool:
 def _link_vertices(
     skeleton: VisualSkeleton, bone_map: BoneMap, vertices: DominantVertices, config: ProxyConfig
 ) -> dict[str, list[g.Vector]]:
-    """The vertices each Link's Collider is fitted to: those whose dominant bone rides rigidly
-    on the Link's joint. A hand takes the ones at or below its wrist bone."""
+    """The vertices each Link's Collider is fitted to, in the rest pose: those whose dominant
+    bone rides rigidly on the Link's joint. A hand takes the ones at or below its wrist bone."""
     bones = {bone.name: bone for bone in skeleton.bones}
     links = {plan.joint: plan.link for plan in STOCK_LINKS if plan.joint is not None}
     wrists = {"left": config.hand_bones.left, "right": config.hand_bones.right}
@@ -327,7 +420,7 @@ def _link_vertices(
 def _fit(
     plan: LinkPlan, origin: g.Vector, child: g.Vector, points: list[g.Vector], config: ProxyConfig
 ) -> Collider:
-    """The Collider in the world, at rest."""
+    """The Collider in the Link frame, fitted to the vertices given in that frame."""
     q = config.radius_quantile
     low, high = config.extent_quantiles
     if plan.shape == "capsule_to_child":
@@ -373,9 +466,11 @@ def _capsule(
     )
 
 
-def _clear(colliders: dict[str, Collider], clearance: float) -> dict[str, Collider]:
-    """Shrink Colliders until every non-adjacent pair is at least `clearance` apart: round shapes
-    give up radius, two boxes give up their facing sides."""
+def _clear(
+    colliders: dict[str, Collider], rest: dict[str, g.Pose], clearance: float
+) -> dict[str, Collider]:
+    """Shrink Colliders until every non-adjacent pair is at least `clearance` apart in the rest
+    pose: round shapes give up radius, two boxes give up their facing sides."""
     parents = {plan.link: plan.parent for plan in STOCK_LINKS}
     pairs = [
         (a, b)
@@ -383,15 +478,19 @@ def _clear(colliders: dict[str, Collider], clearance: float) -> dict[str, Collid
         for b in list(parents)[index + 1 :]
         if parents[a] != b and parents[b] != a
     ]
-    placed = dict(colliders)
+    shrunk = dict(colliders)
+
+    def gap(a: str, b: str) -> float:
+        return collider_distance(place(shrunk[a], rest[a]), place(shrunk[b], rest[b]))
+
     for _ in range(10 * len(pairs)):
-        distance, a, b = min((collider_distance(placed[a], placed[b]), a, b) for a, b in pairs)
+        distance, a, b = min((gap(a, b), a, b) for a, b in pairs)
         need = clearance - distance
         if need <= 0:
-            return placed
-        placed[a], placed[b] = _separate(placed[a], placed[b], need * 1.0001)
+            return shrunk
+        shrunk[a], shrunk[b] = _separate(shrunk[a], rest[a], shrunk[b], rest[b], need * 1.0001)
         for name in (a, b):
-            if _smallest_size(placed[name]) < MIN_COLLIDER_SIZE_M:
+            if _smallest_size(shrunk[name]) < MIN_COLLIDER_SIZE_M:
                 other = a if name == b else b
                 raise ValueError(
                     f"{name}'s Collider would shrink below {MIN_COLLIDER_SIZE_M * 1000:g} mm "
@@ -400,9 +499,11 @@ def _clear(colliders: dict[str, Collider], clearance: float) -> dict[str, Collid
     raise ValueError("Colliders still overlap after shrinking them")
 
 
-def _separate(a: Collider, b: Collider, need: float) -> tuple[Collider, Collider]:
+def _separate(
+    a: Collider, pose_a: g.Pose, b: Collider, pose_b: g.Pose, need: float
+) -> tuple[Collider, Collider]:
     if isinstance(a, Box) and isinstance(b, Box):
-        return _part_boxes(a, b, need)
+        return _part_boxes(a, pose_a, b, pose_b, need)
     if isinstance(a, Box):
         return a, _shrink(b, need)
     if isinstance(b, Box):
@@ -415,12 +516,19 @@ def _shrink(collider: Collider, by: float) -> Collider:
     return collider.model_copy(update={"radius": collider.radius - by})
 
 
-def _part_boxes(a: Box, b: Box, need: float) -> tuple[Box, Box]:
-    """Move the facing sides of two boxes apart, half each, along the axis they overlap least."""
-    (low_a, high_a), (low_b, high_b) = box_corners(a), box_corners(b)
+def _part_boxes(a: Box, pose_a: g.Pose, b: Box, pose_b: g.Pose, need: float) -> tuple[Box, Box]:
+    """Move the facing sides of two boxes apart, half each, along the axis they overlap least.
+    The two Link frames must share their axes in the rest pose, as both feet do."""
+    if g.rotation_angle(pose_a[1], pose_b[1]) > 1e-9:
+        raise ValueError("two boxes turned against each other in the rest pose overlap")
+    common = g.conjugate(pose_a[1])
+    centre_a = g.rotate_by(common, g.transform(pose_a, a.center))
+    centre_b = g.rotate_by(common, g.transform(pose_b, b.center))
+    low_a, high_a = g.sub(centre_a, a.half_extents), g.add(centre_a, a.half_extents)
+    low_b, high_b = g.sub(centre_b, b.half_extents), g.add(centre_b, b.half_extents)
     gaps = [max(low_b[i] - high_a[i], low_a[i] - high_b[i]) for i in range(3)]
     axis = max(range(3), key=lambda i: gaps[i])
-    sign = 1.0 if a.center[axis] < b.center[axis] else -1.0
+    sign = 1.0 if centre_a[axis] < centre_b[axis] else -1.0
 
     def moved(box: Box, toward: float) -> Box:
         center = list(box.center)
@@ -444,14 +552,6 @@ def _shrinkage(fitted: Collider, placed: Collider) -> float:
     assert not isinstance(fitted, Box)
     assert not isinstance(placed, Box)
     return fitted.radius - placed.radius
-
-
-def _local(collider: Collider, origin: g.Vector) -> Collider:
-    if isinstance(collider, Capsule):
-        return collider.model_copy(
-            update={"start": g.sub(collider.start, origin), "end": g.sub(collider.end, origin)}
-        )
-    return collider.model_copy(update={"center": g.sub(collider.center, origin)})
 
 
 def _mass_properties(collider: Collider, mass: float) -> tuple[g.Vector, Inertia]:
@@ -517,11 +617,13 @@ def gain_scale(limb: Limb, side: str, anchors: dict[str, g.Vector], config: Prox
 
 def _joint(
     plan: LinkPlan,
-    origin: g.Vector,
-    child: g.Vector,
+    end: g.Vector,
+    turn_from_parent: g.Quaternion,
     config: ProxyConfig,
     anchors: dict[str, g.Vector],
 ) -> Joint:
+    """`end` is the child's anchor in the Link frame at the zero pose, and `turn_from_parent`
+    the Link frame's rotation in its parent's in the rest pose."""
     assert plan.kind is not None
     assert plan.joint_name is not None
     if plan.joint is None:
@@ -529,16 +631,19 @@ def _joint(
     settings: JointConfig = config.joints[plan.joint]
     side = "left" if plan.link.startswith("left_") else "right"
     factor = gain_scale(plan.limb, side, anchors, config)
+    rest = g.rotation_vector(turn_from_parent)
     if plan.kind == "spherical":
-        axes: list[tuple[str, g.Vector]] = [
-            (f"{plan.joint.value}_x", (1.0, 0.0, 0.0)),
-            (f"{plan.joint.value}_y", (0.0, 1.0, 0.0)),
-            (f"{plan.joint.value}_z", (0.0, 0.0, 1.0)),
+        axes: list[tuple[str, g.Vector, float]] = [
+            (f"{plan.joint.value}_{name}", axis, rest[index])
+            for index, (name, axis) in enumerate(
+                (("x", (1.0, 0.0, 0.0)), ("y", (0.0, 1.0, 0.0)), ("z", (0.0, 0.0, 1.0)))
+            )
         ]
     else:
-        # Forward crossed with the segment points to the Link's left when the segment hangs
-        # down, which is the stock humanoid's knee and elbow axis.
-        axes = [(plan.joint.value, g.unit(g.cross(FORWARD, g.unit(g.sub(child, origin)))))]
+        # Forward crossed with the segment points to the Link's left, since the segment hangs
+        # straight down at the zero pose: the stock humanoid's knee and elbow axis.
+        axis = g.unit(g.cross(FORWARD, g.unit(end)))
+        axes = [(plan.joint.value, axis, g.dot(rest, axis))]
     return Joint(
         name=plan.joint_name,
         kind=plan.kind,
@@ -552,8 +657,9 @@ def _joint(
                 damping=angular_gain_from_usd(settings.damping) * factor,
                 armature=settings.armature,
                 effort_limit=None,
+                rest=angle,
             )
-            for (name, axis), lower, upper in zip(
+            for (name, axis, angle), lower, upper in zip(
                 axes, settings.lower_deg, settings.upper_deg, strict=True
             )
         ),

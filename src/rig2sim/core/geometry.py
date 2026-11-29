@@ -163,3 +163,110 @@ def symmetric_eigenvalues(matrix: Matrix) -> Vector:
 
 def determinant(m: Matrix) -> float:
     return dot(m[0], cross(m[1], m[2]))
+
+
+Quaternion = tuple[float, float, float, float]
+"""A rotation as a unit quaternion, scalar last, as everywhere in core. Identity is (0, 0, 0, 1)."""
+IDENTITY: Quaternion = (0.0, 0.0, 0.0, 1.0)
+
+Pose = tuple[Vector, Quaternion]
+"""Where a frame sits: its origin, and the rotation from its axes to the parent frame's."""
+
+
+def quat_multiply(a: Quaternion, b: Quaternion) -> Quaternion:
+    """The rotation `b`, then `a`."""
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return (
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    )
+
+
+def conjugate(q: Quaternion) -> Quaternion:
+    return (-q[0], -q[1], -q[2], q[3])
+
+
+def rotate_by(q: Quaternion, v: Vector) -> Vector:
+    axis = (q[0], q[1], q[2])
+    twice = scale(cross(axis, v), 2)
+    return add(add(v, scale(twice, q[3])), cross(axis, twice))
+
+
+def from_rotation_vector(v: Vector) -> Quaternion:
+    """The rotation by |v| about v. PhysX reads a spherical joint's three DOF positions this way:
+    as the components of one rotation vector, not as three angles turned in sequence."""
+    angle = norm(v)
+    half = 0.5 if angle < 1e-12 else math.sin(angle / 2) / angle
+    return (v[0] * half, v[1] * half, v[2] * half, math.cos(angle / 2))
+
+
+def rotation_vector(q: Quaternion) -> Vector:
+    """The inverse of `from_rotation_vector`, for the shorter of the two turns: at most pi."""
+    x, y, z, w = q if q[3] >= 0 else (-q[0], -q[1], -q[2], -q[3])
+    sine = norm((x, y, z))
+    if sine < 1e-12:
+        return (2 * x, 2 * y, 2 * z)
+    return scale((x, y, z), 2 * math.atan2(sine, w) / sine)
+
+
+def from_axis_angle(axis: Vector, angle: float) -> Quaternion:
+    return from_rotation_vector(scale(unit(axis), angle))
+
+
+def between(a: Vector, b: Vector) -> Quaternion:
+    """The smallest rotation that turns direction `a` onto direction `b`."""
+    a, b = unit(a), unit(b)
+    cosine = dot(a, b)
+    if cosine < -1 + 1e-12:
+        helper = (1.0, 0.0, 0.0) if abs(a[0]) < 0.9 else (0.0, 1.0, 0.0)
+        return from_axis_angle(cross(a, helper), math.pi)
+    axis = cross(a, b)
+    q = (axis[0], axis[1], axis[2], 1 + cosine)
+    length = math.sqrt(sum(value * value for value in q))
+    return (q[0] / length, q[1] / length, q[2] / length, q[3] / length)
+
+
+def rotation_angle(a: Quaternion, b: Quaternion) -> float:
+    """The angle of the turn from rotation `a` to rotation `b`."""
+    return 2 * math.acos(min(1.0, abs(sum(x * y for x, y in zip(a, b, strict=True)))))
+
+
+def transform(pose: Pose, point: Vector) -> Vector:
+    return add(pose[0], rotate_by(pose[1], point))
+
+
+def compose(outer: Pose, inner: Pose) -> Pose:
+    """The pose `inner`, given in the frame `outer` describes."""
+    return transform(outer, inner[0]), quat_multiply(outer[1], inner[1])
+
+
+def inverse(pose: Pose) -> Pose:
+    rotation = conjugate(pose[1])
+    return scale(rotate_by(rotation, pose[0]), -1), rotation
+
+
+def box_box_separation(
+    half_a: Vector, half_b: Vector, center_b: Vector, rotation_b: Quaternion
+) -> float:
+    """Separating-axis test of two boxes, the second given in the first's frame. The largest
+    separation along the 15 candidate axes: positive when apart, a lower bound on their
+    distance; otherwise minus the depth of the overlap along the axis where it is smallest."""
+    if rotation_angle(rotation_b, IDENTITY) < 1e-9:
+        return box_box_distance(
+            scale(half_a, -1), half_a, sub(center_b, half_b), add(center_b, half_b)
+        )
+    frame_a = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    frame_b = tuple(rotate_by(rotation_b, axis) for axis in frame_a)
+    candidates = [*frame_a, *frame_b, *(cross(a, b) for a in frame_a for b in frame_b)]
+    separations: list[float] = []
+    for candidate in candidates:
+        if norm(candidate) < 1e-9:
+            continue
+        axis = unit(candidate)
+        reach_a = sum(h * abs(dot(e, axis)) for h, e in zip(half_a, frame_a, strict=True))
+        reach_b = sum(h * abs(dot(e, axis)) for h, e in zip(half_b, frame_b, strict=True))
+        separations.append(abs(dot(center_b, axis)) - reach_a - reach_b)
+    return max(separations)

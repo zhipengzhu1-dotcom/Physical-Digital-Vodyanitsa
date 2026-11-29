@@ -4,9 +4,10 @@ centres of mass and Colliders. For the D2 round trip and the comparison with the
     python -m rig2sim.sim.describe --stock --out <description.json>
     python -m rig2sim.sim.describe --usd <proxy.usda> --spec <spec.json> --out <description.json>
 
-Masses, inertia, centres of mass, limits and gains come from the simulator, and so do the Link
-origins, placed by the joint frames with every joint at zero. A joint frame that disagrees with
-the authored Link poses shows up there. Colliders come from the stage, at rest.
+Masses, inertia, centres of mass, limits, gains and default joint positions come from the
+simulator, and so do the Link origins, placed by the joint frames with every joint at zero. A
+joint frame that disagrees with the authored Link poses shows up there. Colliders come from the
+stage, which holds the zero pose.
 """
 
 import argparse
@@ -110,18 +111,21 @@ def main() -> None:
         stage = sim_utils.get_current_stage()
         root = stage.GetPrimAtPath("/World/envs/env_0/Robot")
         cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+        # The spawn turns the Robot prim into the rest pose. Read the stage in the Robot prim's
+        # frame, where the USD authors the zero pose.
+        to_robot = cache.GetLocalToWorldTransform(root).GetInverse()
         colliders: list[DescribedCollider] = []
         authored: dict[str, tuple[float, float, float]] = {}
         for prim in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
             if prim.HasAPI("PhysicsRigidBodyAPI"):
                 authored[prim.GetName()] = tuple(
-                    cache.GetLocalToWorldTransform(prim).ExtractTranslation()
+                    (cache.GetLocalToWorldTransform(prim) * to_robot).ExtractTranslation()
                 )
             if prim.HasAPI("PhysicsCollisionAPI") and prim.GetTypeName() in SHAPES:
                 body = prim
                 while not body.HasAPI("PhysicsRigidBodyAPI"):
                     body = body.GetParent()
-                world = cache.GetLocalToWorldTransform(prim)
+                world = cache.GetLocalToWorldTransform(prim) * to_robot
                 offset = prim.GetAttribute("physxCollision:contactOffset")
                 colliders.append(
                     DescribedCollider(
@@ -143,6 +147,11 @@ def main() -> None:
         )
         sim.reset()
         robot = scene["robot"]
+        # The zero pose: every joint at zero and the root Link with the world axes. The proxy
+        # spawns its root turned into the rest pose.
+        upright = robot.data.root_link_pose_w.torch.clone()
+        upright[:, 3:7] = torch.tensor((0.0, 0.0, 0.0, 1.0), device=upright.device)
+        robot.write_root_link_pose_to_sim_index(root_pose=upright)
         robot.write_joint_position_to_sim_index(
             position=torch.zeros_like(robot.data.joint_pos.torch)
         )
@@ -165,6 +174,7 @@ def main() -> None:
         damping = data.joint_damping.torch[0].tolist()
         armature = data.joint_armature.torch[0].tolist()
         efforts = data.joint_effort_limits.torch[0].tolist()
+        rests = data.default_joint_pos.torch[0].tolist()
         description = ArticulationDescription(
             source=name,
             self_collisions=self_collisions,
@@ -189,6 +199,7 @@ def main() -> None:
                     damping=damping[index],
                     armature=armature[index],
                     effort_limit=None if efforts[index] >= UNLIMITED else efforts[index],
+                    rest=rests[index],
                 )
                 for index, joint in enumerate(data.joint_names)
             ),
