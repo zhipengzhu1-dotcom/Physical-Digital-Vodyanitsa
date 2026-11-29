@@ -15,9 +15,9 @@
 | `Collider` | A primitive collision shape (capsule, box, sphere) on a `Link`. | `PhysicsProxySpec.links[].colliders` | hitbox, collision mesh, convex hull |
 | `ReferenceMotion` | A motion clip already retargeted to one `PhysicsProxy`, in Isaac Lab MotionLoader `.npz` form. | `core/motion.py: ReferenceMotion`, `build/motion/` | mocap, animation, VMD, dance file |
 | `Retarget` | Source motion to `ReferenceMotion`. That direction only. | `blender/retarget.py` | convert, transfer |
-| `SmokeTest` | The two-phase passive check of a `PhysicsProxy`: `ZeroGHold`, then `Drop`. | `sim/smoke.py`, limits in `core/thresholds.py` | sanity check, zero-force test, 空跑 |
+| `SmokeTest` | The check of a `PhysicsProxy` in three judged phases, `ZeroGHold`, `Drop` and `RandomAction`, and `LimpDrop`, which is measured and never judged. | `core/smoke.py`, `sim/smoke.py`, limits in `core/thresholds.py` | sanity check, zero-force test, 空跑 |
 | `Blowup` | Any non-finite state, or a `Link` speed above the configured limit. | `core/thresholds.py` | 爆物理, explosion, instability |
-| `Penetration` | Overlap between two `Collider`s, or a `Collider` and the ground, deeper than the configured tolerance. Measured on the `PhysicsProxy`. | `core/thresholds.py` | 穿模, clipping |
+| `Penetration` | Overlap between two `Collider`s, or a `Collider` and the ground, deeper than the configured tolerance. Measured on the `PhysicsProxy`. In the `SmokeTest` `Drop` the tolerance grows with approach speed. | `core/thresholds.py` | 穿模, clipping |
 | `VisualClipping` | Mesh-through-mesh artefacts on the rendered `VisualRig`. `SmokeTest` does not check it. | render review notes in the report | 穿模, penetration |
 | `Policy` | A trained checkpoint for one task and one `PhysicsProxySpec` hash. | `build/train/` | model, agent, network |
 | `ExportedPolicy` | The ONNX or TorchScript form of a `Policy`, with its observation and action spec. | `build/export/` | deployed model |

@@ -1,76 +1,146 @@
-"""SmokeTest: run one phase of the passive check on a PhysicsProxy and measure it. The phase,
-env count, length and starting states are in core/smoke.py, the limits in core/thresholds.py.
+"""SmokeTest: run one phase of the check on an articulation and measure it. The phases, env
+count, length and starting states are in core/smoke.py, the limits in core/thresholds.py.
 
-Runs inside Isaac Lab, one process per phase, since the phases differ in gravity:
+Runs inside Isaac Lab, one process per phase, since the phases differ in gravity and drives:
 
-    python -m rig2sim.sim.smoke --usd <proxy.usda> --spec <spec.json> --phase ZeroGHold \
+    python -m rig2sim.sim.smoke --usd <proxy.usda> --spec <spec.json> --phase Drop \
         --seed <seed> --out <result.json>
+    python -m rig2sim.sim.smoke --stock driven --phase RandomAction --seed 1 --envs 4096 \
+        --position-iterations 8 --contact-offset 0.05 --out <result.json>
 
-Penetration comes from PhysX: the most negative separation among the contacts it reports for
-the PhysicsProxy's Links, with each other and with the ground.
+`--stock plain` is the stock humanoid as Isaac Lab ships it; `--stock driven` sets its knee and
+elbow drives (sim/stock.py). Without `--position-iterations` or `--contact-offset` the robot keeps
+its own.
+
+Penetration comes from PhysX: the separations of the contacts it reports for every Link, with
+each other and with the ground. Each contact's approach speed is the speed of its two bodies
+relative to each other two steps before the step that reports it, the ground counting as still.
+That is how the second-opinion review of M2 measured it (build/scratch/review-fable/diag_drop.py).
+`--scatter` writes every contact deeper than SCATTER_FLOOR_M as depth and approach speed.
+
+Limit overshoot of a 3-DOF joint is measured on its rotation. Its positions are a rotation
+vector, which flips to the other side at 180 deg, so a coordinate far past one limit can be the
+same rotation as a little past the opposite one. The smaller of the two counts.
 """
 
 import argparse
+import json
 import math
+import time
 from pathlib import Path
 
 from isaaclab.app import add_launcher_args
 
 from rig2sim.core.proxy_spec import PhysicsProxySpec
 from rig2sim.core.smoke import (
-    DROP_LIFT_M,
+    DROP_LOWEST_ORIGIN_M,
     DROP_MAX_TILT_RAD,
+    MEASURED_PHASES,
     PHASES,
     SETTLE_WINDOW_STEPS,
     SMOKE_DT_S,
     SMOKE_ENVS,
     SMOKE_STEPS,
-    ZERO_G_LIFT_M,
+    TARGET_INTERVAL_STEPS,
+    ZERO_G_LOWEST_ORIGIN_M,
     SmokePhaseResult,
 )
+from rig2sim.core.thresholds import PENETRATION_BASE_M, PENETRATION_SPEED_FACTOR
 from rig2sim.sim.launch import simulation
 
 CONTACTS_PER_LINK = 16
 """Room in PhysX's contact buffer for each Link of each env."""
+SCATTER_FLOOR_M = 0.005
+PHYSX_BUFFERS = {
+    "gpu_found_lost_pairs_capacity": 2**23,
+    "gpu_total_aggregate_pairs_capacity": 2**23,
+}
+"""PhysX's GPU buffers as the stock dance task sizes them."""
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run one SmokeTest phase on a PhysicsProxy.")
-    parser.add_argument("--usd", type=Path, required=True)
-    parser.add_argument("--spec", type=Path, required=True)
-    parser.add_argument("--phase", choices=PHASES, required=True)
+    parser = argparse.ArgumentParser(description="Run one SmokeTest phase on an articulation.")
+    robot = parser.add_mutually_exclusive_group(required=True)
+    robot.add_argument("--usd", type=Path, help="A PhysicsProxy USD, with --spec.")
+    robot.add_argument("--stock", choices=("plain", "driven"), help="The stock humanoid.")
+    parser.add_argument("--spec", type=Path)
+    parser.add_argument("--phase", choices=PHASES + MEASURED_PHASES, required=True)
     parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--envs", type=int, default=SMOKE_ENVS)
+    parser.add_argument("--position-iterations", type=int)
+    parser.add_argument("--contact-offset", type=float, help="Metres, on every Collider.")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--scatter", type=Path, help="JSON file for the deep contacts.")
     add_launcher_args(parser)
     args = parser.parse_args()
-    spec = PhysicsProxySpec.model_validate_json(args.spec.read_text(encoding="utf-8"))
+    if args.usd is not None and args.spec is None:
+        parser.error("--usd needs --spec")
+    spec = (
+        None
+        if args.spec is None
+        else PhysicsProxySpec.model_validate_json(args.spec.read_text(encoding="utf-8"))
+    )
 
     from isaaclab_physx.physics import PhysxCfg
 
-    with simulation(PhysxCfg(), args) as physics:
-        result = run_phase(args, physics, spec)
+    with simulation(PhysxCfg(**PHYSX_BUFFERS), args) as physics:
+        result, scatter = run_phase(args, physics, spec)
         args.out.write_text(result.model_dump_json(indent=1) + "\n", encoding="utf-8")
+        if args.scatter is not None:
+            args.scatter.write_text(json.dumps(scatter), encoding="utf-8")
         print(f"[smoke] {result.model_dump_json()}")
 
 
+def _articulation(args: argparse.Namespace, spec: PhysicsProxySpec | None) -> tuple[object, str]:
+    from isaaclab.utils import replace
+    from isaaclab_assets import HUMANOID_28_CFG
+    from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxCollisionCfg
+
+    from rig2sim.sim.proxy_asset import proxy_articulation_cfg
+    from rig2sim.sim.stock import DRIVEN_HUMANOID_28_CFG
+
+    if spec is not None:
+        cfg, name = proxy_articulation_cfg(args.usd.resolve(), spec), "PhysicsProxy"
+    elif args.stock == "driven":
+        cfg, name = DRIVEN_HUMANOID_28_CFG, "stock humanoid, knee and elbow drives set"
+    else:
+        cfg, name = HUMANOID_28_CFG, "stock humanoid"
+    spawn = replace(cfg.spawn, activate_contact_sensors=True)
+    if args.position_iterations is not None:
+        spawn = replace(
+            spawn,
+            articulation_props=[
+                replace(props, solver_position_iteration_count=args.position_iterations)
+                if isinstance(props, PhysxArticulationCfg)
+                else props
+                for props in spawn.articulation_props
+            ],
+        )
+    if args.contact_offset is not None:
+        spawn = replace(
+            spawn,
+            collision_props=PhysxCollisionCfg(contact_offset=args.contact_offset, rest_offset=0.0),
+        )
+    return replace(cfg, spawn=spawn, prim_path="/World/envs/env_.*/Robot"), name
+
+
 def run_phase(
-    args: argparse.Namespace, physics: object, spec: PhysicsProxySpec
-) -> SmokePhaseResult:
+    args: argparse.Namespace, physics: object, spec: PhysicsProxySpec | None
+) -> tuple[SmokePhaseResult, list[list[float]]]:
     import isaaclab.sim as sim_utils
+    import numpy as np
     import torch
     import warp as wp
     from isaaclab.assets import AssetBaseCfg
     from isaaclab.scene import InteractiveSceneCfg
-    from isaaclab.utils import configclass, instantiate, replace
+    from isaaclab.utils import configclass, instantiate
+    from isaaclab.utils.math import quat_mul
     from isaaclab_physx.physics import PhysxManager
+    from isaaclab_physx.sim.schemas import PhysxArticulationCfg
     from isaaclab_physx.sim.spawners.materials import PhysxRigidBodyMaterialCfg
 
-    from rig2sim.sim.proxy_asset import proxy_articulation_cfg
-
     zero_g = args.phase == "ZeroGHold"
-    robot_cfg = replace(
-        proxy_articulation_cfg(args.usd.resolve(), spec), prim_path="/World/envs/env_.*/Robot"
-    )
+    robot_cfg, robot_name = _articulation(args, spec)
 
     @configclass
     class SceneCfg(InteractiveSceneCfg):
@@ -94,19 +164,29 @@ def run_phase(
             physics=physics,
         )
     )
-    scene = instantiate(SceneCfg(num_envs=SMOKE_ENVS, env_spacing=3.0))
+    scene = instantiate(SceneCfg(num_envs=args.envs, env_spacing=3.0))
     sim.reset()
     robot = scene["robot"]
     device = robot.data.joint_pos.torch.device
     count = scene.num_envs
 
-    from isaaclab.utils.math import quat_mul
+    def as_torch(array: object) -> torch.Tensor:
+        return wp.to_torch(array) if isinstance(array, wp.array) else torch.as_tensor(array)
 
+    def finite(values: torch.Tensor) -> torch.Tensor:
+        """Peaks are taken over finite values; `non_finite` reports the rest."""
+        return torch.where(torch.isfinite(values), values, torch.zeros_like(values))
+
+    rest = robot.data.default_joint_pos.torch.clone()
     pose = robot.data.default_root_pose.torch.clone()
     pose[:, :3] += scene.env_origins
-    pose[:, 2] += ZERO_G_LIFT_M if zero_g else DROP_LIFT_M
+    robot.write_root_link_pose_to_sim_index(root_pose=pose)
+    robot.write_joint_position_to_sim_index(position=rest)
+    PhysxManager.update_kinematics()
+    lowest = robot.data.body_link_pos_w.torch[..., 2].min(dim=1).values - scene.env_origins[:, 2]
+    pose[:, 2] += (ZERO_G_LOWEST_ORIGIN_M if zero_g else DROP_LOWEST_ORIGIN_M) - lowest
+    generator = torch.Generator(device=device).manual_seed(args.seed)
     if not zero_g:
-        generator = torch.Generator(device=device).manual_seed(args.seed)
         heading = 2 * math.pi * torch.rand(count, generator=generator, device=device)
         tilt = DROP_MAX_TILT_RAD * torch.rand(count, generator=generator, device=device)
         half = tilt / 2
@@ -121,15 +201,17 @@ def run_phase(
             dim=-1,
         )
         pose[:, 3:7] = quat_mul(turn, pose[:, 3:7])
-    rest = robot.data.default_joint_pos.torch.clone()
     robot.write_root_link_pose_to_sim_index(root_pose=pose)
     robot.write_root_com_velocity_to_sim_index(root_velocity=torch.zeros(count, 6, device=device))
     robot.write_joint_position_to_sim_index(position=rest)
     robot.write_joint_velocity_to_sim_index(velocity=torch.zeros_like(rest))
+    if args.phase == "LimpDrop":
+        robot.write_joint_stiffness_to_sim_index(stiffness=0.0)
+        robot.write_joint_damping_to_sim_index(damping=0.0)
     robot.actuators.target_command.set_position_index(value=rest)
     scene.write_data_to_sim()
 
-    links = [link.name for link in spec.links]
+    links = list(robot.data.body_names)
     capacity = CONTACTS_PER_LINK * len(links) * count
     contact_view = PhysxManager.get_physics_sim_view().create_rigid_contact_view(
         [f"/World/envs/env_*/Robot/{name}" for name in links],
@@ -137,24 +219,94 @@ def run_phase(
         max_contact_data_count=capacity,
     )
 
-    def as_torch(array: object) -> torch.Tensor:
-        return wp.to_torch(array) if isinstance(array, wp.array) else torch.as_tensor(array)
+    def flat_body(path: str) -> int:
+        """The flat index env * Links + Link of the Link at a prim path."""
+        return int(path.split("/env_")[1].split("/")[0]) * len(links) + links.index(
+            path.rsplit("/", 1)[-1]
+        )
 
+    ground = count * len(links)
+    sensor_body = torch.tensor(
+        [flat_body(path) for path in contact_view.sensor_paths], device=device
+    )
+    known_ids = np.zeros(0, dtype=np.uint64)
+    known_bodies = np.zeros(0, dtype=np.int64)
+
+    def bodies_of(ids: np.ndarray) -> torch.Tensor:
+        """The flat body index of each other actor PhysX names by id; `ground` for anything
+        that is not a Link of an env."""
+        nonlocal known_ids, known_bodies
+        new = np.setdiff1d(np.unique(ids), known_ids)
+        if len(new):
+            paths = contact_view.get_other_actor_paths_from_ids(
+                wp.array(new, dtype=wp.uint64, device="cpu")
+            )
+            found = np.array(
+                [flat_body(path) if "/Robot/" in path else ground for path in paths],
+                dtype=np.int64,
+            )
+            known_ids = np.concatenate([known_ids, new])
+            known_bodies = np.concatenate([known_bodies, found])
+            order = np.argsort(known_ids)
+            known_ids, known_bodies = known_ids[order], known_bodies[order]
+        return torch.from_numpy(known_bodies[np.searchsorted(known_ids, ids)]).to(device)
+
+    iterations = next(
+        props.solver_position_iteration_count
+        for props in robot_cfg.spawn.articulation_props  # pyright: ignore[reportAttributeAccessIssue]
+        if isinstance(props, PhysxArticulationCfg)
+    )
+    offsets = as_torch(robot.root_view.get_contact_offsets())
     limits = robot.data.joint_pos_limits.torch
+    low, high = limits[..., 0], limits[..., 1]
+    names = list(robot.data.joint_names)
+    triplets = [
+        [names.index(f"{name[:-2]}_{axis}") for axis in "xyz"]
+        for name in names
+        if name.endswith("_x") and {f"{name[:-2]}_y", f"{name[:-2]}_z"} <= set(names)
+    ]
+    wraps = 0
+
+    def limit_overshoot(position: torch.Tensor) -> torch.Tensor:
+        nonlocal wraps
+        over = torch.maximum(low - position, position - high).clamp(min=0)
+        for dofs in triplets:
+            vector = position[:, dofs]
+            length = vector.norm(dim=1, keepdim=True).clamp(min=1e-9)
+            other = vector * (1 - 2 * math.pi / length)
+            other_over = torch.maximum(low[:, dofs] - other, other - high[:, dofs]).clamp(min=0)
+            flipped = other_over.max(dim=1).values < over[:, dofs].max(dim=1).values
+            over[:, dofs] = torch.where(flipped[:, None], other_over, over[:, dofs])
+            wraps += int(flipped.sum())
+        return over
+
+    targets = rest.clone()
     non_finite = False
-    max_speed = max_drift = max_overshoot = deepest = 0.0
-    contacts = 0
+    max_speed = max_drift = deepest = 0.0
+    worst = (-math.inf, 0.0, 0.0)
+    """The contact furthest over the Penetration rule: its excess, depth and approach speed."""
+    overshoot_by_dof = torch.zeros(limits.shape[1], device=device)
+    speed_by_link = torch.zeros(len(links), device=device)
+    contacts = busiest = 0
+    physics_wall = 0.0
     speeds: list[torch.Tensor] = []
-    settled_deepest = 0.0
-    busiest = 0
+    still = torch.zeros(ground + 1, 3, device=device)
+    velocities = [still, still]
+    """Flat body velocities after each of the last two steps, the ground still in the last row."""
+    scatter: list[torch.Tensor] = []
     for step in range(SMOKE_STEPS):
-        robot.actuators.target_command.set_position_index(value=rest)
+        if args.phase == "RandomAction" and step % TARGET_INTERVAL_STEPS == 0:
+            draw = torch.rand(rest.shape, generator=generator, device=device)
+            targets = low + (high - low) * draw
+        robot.actuators.target_command.set_position_index(value=targets)
         scene.write_data_to_sim()
+        started = time.perf_counter()
         sim.step()
+        physics_wall += time.perf_counter() - started
         scene.update(SMOKE_DT_S)
         data = robot.data
         joint_pos = data.joint_pos.torch
-        speed = data.body_com_lin_vel_w.torch.norm(dim=-1)
+        velocity = data.body_com_lin_vel_w.torch
         state = torch.cat(
             [
                 data.body_link_pose_w.torch.flatten(1),
@@ -165,41 +317,73 @@ def run_phase(
             dim=1,
         )
         non_finite |= bool((~torch.isfinite(state)).any())
+        joint_pos, velocity = finite(joint_pos), finite(velocity)
+        speed = velocity.norm(dim=-1)
         max_speed = max(max_speed, float(speed.max()))
+        speed_by_link = torch.maximum(speed_by_link, speed.max(dim=0).values)
         max_drift = max(max_drift, float((joint_pos - rest).abs().max()))
-        overshoot = torch.maximum(limits[..., 0] - joint_pos, joint_pos - limits[..., 1]).clamp(
-            min=0
-        )
-        max_overshoot = max(max_overshoot, float(overshoot.max()))
+        overshoot = limit_overshoot(joint_pos)
+        overshoot_by_dof = torch.maximum(overshoot_by_dof, overshoot.max(dim=0).values)
         speeds.append(speed.mean(dim=1))
-        _, _, _, separations, counts, _, _ = contact_view.get_raw_contact_data(SMOKE_DT_S)
-        reported = int(as_torch(counts).sum())
+        _, _, _, separations, counts, _, others = contact_view.get_raw_contact_data(SMOKE_DT_S)
+        counts_t = as_torch(counts).long()
+        reported = int(counts_t.sum())
         contacts += reported
         busiest = max(busiest, reported)
         if reported:
-            depth = float(-as_torch(separations)[:reported].min())
-            deepest = max(deepest, depth)
-            if step >= SMOKE_STEPS - SETTLE_WINDOW_STEPS:
-                settled_deepest = max(settled_deepest, depth)
+            usable = min(reported, capacity)
+            depth = finite(-as_torch(separations)[:usable].flatten()).clamp(min=0)
+            step_deepest = float(depth.max())
+            deepest = max(deepest, step_deepest)
+            if step_deepest > PENETRATION_BASE_M or args.scatter is not None:
+                body = torch.repeat_interleave(sensor_body, counts_t)[:usable]
+                other = bodies_of(as_torch(others).cpu().numpy()[:usable].astype(np.uint64))
+                approach = (velocities[0][body] - velocities[0][other]).norm(dim=-1)
+                excess = depth - (
+                    PENETRATION_BASE_M + PENETRATION_SPEED_FACTOR * approach * SMOKE_DT_S
+                )
+                index = int(excess.argmax())
+                if float(excess[index]) > worst[0]:
+                    worst = (float(excess[index]), float(depth[index]), float(approach[index]))
+                deep = depth > SCATTER_FLOOR_M
+                if args.scatter is not None and bool(deep.any()):
+                    scatter.append(
+                        torch.stack(
+                            [depth[deep], approach[deep], (other[deep] == ground).float()], 1
+                        )
+                    )
+        velocities = [velocities[1], torch.cat([velocity.flatten(0, 1), still[:1]])]
     settled = torch.stack(speeds[-SETTLE_WINDOW_STEPS:]).mean(dim=0)
-    return SmokePhaseResult(
+    result = SmokePhaseResult(
         phase=args.phase,
         seed=args.seed,
-        spec_hash=spec.spec_hash(),
+        robot=robot_name,
+        spec_hash=None if spec is None else spec.spec_hash(),
         envs=count,
         steps=SMOKE_STEPS,
         dt_s=SMOKE_DT_S,
+        solver_position_iterations=iterations,
+        contact_offsets_m=(float(offsets.min()), float(offsets.max())),
+        physics_wall_s=physics_wall,
         non_finite=non_finite,
         max_link_speed_m_s=max_speed,
         max_joint_drift_rad=max_drift,
-        max_limit_overshoot_rad=max_overshoot,
-        max_penetration_m=max(deepest, 0.0),
-        settled_penetration_m=max(settled_deepest, 0.0),
+        max_limit_overshoot_rad=float(overshoot_by_dof.max()),
+        wrapped_joint_steps=wraps,
+        limit_overshoot_by_dof_rad=dict(
+            zip(robot.data.joint_names, overshoot_by_dof.tolist(), strict=True)
+        ),
+        link_speed_by_link_m_s=dict(zip(links, speed_by_link.tolist(), strict=True)),
+        max_penetration_m=deepest,
+        penetration_excess_m=None if worst[0] == -math.inf else worst[0],
+        worst_contact_depth_m=worst[1],
+        worst_contact_approach_m_s=worst[2],
         settled_link_speed_m_s=float(settled.max()),
         contacts=contacts,
         max_contacts_per_step=busiest,
         contact_capacity=capacity,
     )
+    return result, torch.cat(scatter).tolist() if scatter else []
 
 
 if __name__ == "__main__":

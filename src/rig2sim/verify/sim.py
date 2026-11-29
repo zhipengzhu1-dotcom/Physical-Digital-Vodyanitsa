@@ -13,7 +13,14 @@ from pathlib import Path
 
 from rig2sim.core.comparison import proportions, render_comparison
 from rig2sim.core.description import ArticulationDescription, round_trip_differences
-from rig2sim.core.smoke import PHASES, SmokePhaseResult, judge
+from rig2sim.core.smoke import (
+    MEASURED_PHASES,
+    PHASES,
+    SmokePhaseResult,
+    judge,
+    penetration_allowed_m,
+)
+from rig2sim.core.thresholds import PENETRATION_BASE_M
 from rig2sim.verify.host import check_stack_pin
 from rig2sim.verify.process import run_logged
 from rig2sim.verify.proxy import PROXY_DIR, SPEC_FILE, build_spec
@@ -58,7 +65,7 @@ def run_sim(*, seed: int) -> int:
         descriptions[name] = ArticulationDescription.model_validate_json(_read(out))
     differences = round_trip_differences(spec, descriptions["proxy"])
     results: list[SmokePhaseResult] = []
-    for phase in PHASES:
+    for phase in PHASES + MEASURED_PHASES:
         out = run_dir / f"{phase}.json"
         if not run(
             "rig2sim.sim.smoke",
@@ -85,14 +92,14 @@ def run_sim(*, seed: int) -> int:
         "## SmokeTest",
         "",
         "| Phase | Blowup | Link speed max | Joint drift max | Limit overshoot max | "
-        "Penetration max | Penetration at rest | Settled Link speed | Result |",
-        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |",
+        "Penetration max | Contact furthest over the rule | Settled Link speed | Result |",
+        "| :--- | :--- | ---: | ---: | ---: | ---: | :--- | ---: | :--- |",
         *(
             f"| {r.phase} | {'yes' if r.non_finite else 'none'} | {r.max_link_speed_m_s:.3g} m/s | "
             f"{math.degrees(r.max_joint_drift_rad):.3g} deg | "
             f"{math.degrees(r.max_limit_overshoot_rad):.3g} deg | "
-            f"{r.max_penetration_m * 1000:.1f} mm | {r.settled_penetration_m * 1000:.1f} mm | "
-            f"{r.settled_link_speed_m_s:.3g} m/s | {'; '.join(failures[r.phase]) or 'pass'} |"
+            f"{r.max_penetration_m * 1000:.4g} mm | {_worst_contact(r)} | "
+            f"{r.settled_link_speed_m_s:.3g} m/s | {_verdict(r.phase, failures[r.phase])} |"
             for r in results
         ),
         "",
@@ -107,6 +114,22 @@ def run_sim(*, seed: int) -> int:
     passed = not differences and not any(failures.values())
     print("PASS" if passed else "FAIL")
     return 0 if passed else 1
+
+
+def _worst_contact(result: SmokePhaseResult) -> str:
+    if result.penetration_excess_m is None:
+        return f"none deeper than {PENETRATION_BASE_M * 1000:g} mm"
+    allowed = penetration_allowed_m(result.worst_contact_approach_m_s, result.dt_s)
+    return (
+        f"{result.worst_contact_depth_m * 1000:.4g} mm at {result.worst_contact_approach_m_s:.3g} "
+        f"m/s, {allowed * 1000:.4g} mm allowed"
+    )
+
+
+def _verdict(phase: str, failures: list[str]) -> str:
+    if phase in MEASURED_PHASES:
+        return "measured, not judged"
+    return "; ".join(failures) or "pass"
 
 
 def _read(path: Path) -> str:

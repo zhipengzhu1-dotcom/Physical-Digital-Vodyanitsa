@@ -49,7 +49,10 @@ The `VisualRig` is a skinned mesh. Isaac Lab simulates articulated rigid bodies.
 - Static checks run in `verify fast` (INV-04), with property tests on the generator.
 - `SmokeTest` runs in `verify sim`, 64 envs, 500 physics steps per phase:
   - `ZeroGHold`: gravity off, PD at rest pose. No `Blowup`, `Link` speed under 0.05 m/s, joint drift under 0.5 degrees. This catches overlapping `Collider`s and bad joint frames.
-  - `Drop`: gravity on, random initial tilt. No `Blowup`, `Link` speed under 20 m/s, joint-limit overshoot under 3 degrees, `Penetration` at most 1 cm, mean `Link` speed over the last 50 steps under 0.1 m/s.
+  - `Drop`: gravity on, random initial tilt. No `Blowup`, `Link` speed under 20 m/s, joint-limit overshoot under 3 degrees, `Penetration` at most 1 cm + k × approach speed × physics step, mean `Link` speed over the last 50 steps under 0.1 m/s.
+  - `RandomAction`: as `Drop`, with drives on and each target drawn across its joint range every control step. Limits from the stock humanoid, its knee and elbow drives authored, under the same test.
+  - `LimpDrop`: `Drop` with the drives off. Measured and reported, never judged.
+  Changed on 2026-11-29 by the user's decisions 1 and 2: one `Penetration` rule replaces the two-tier limit, and `RandomAction` is a gate where a drives-off phase is not.
 - These limits are starting values. Change them only with evidence, in `core/thresholds.py`, with the reason in the commit.
 - **Done-when**: `uv run verify sim` exits 0 on three runs with different seeds.
 

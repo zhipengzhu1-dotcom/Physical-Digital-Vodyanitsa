@@ -90,21 +90,28 @@ DROP_MAX_SETTLED_LINK_SPEED_M_S: Final = 0.1
 """SmokeTest, Drop: gravity on, random initial tilt. The settled speed is the mean Link speed
 over the last steps of the phase. CONTRACT.md starting values."""
 
-MAX_PENETRATION_M: Final = 0.01
-"""Penetration at rest: the deepest overlap PhysX reports between two Colliders, or a Collider
-and the ground, over the last steps of the SmokeTest Drop. The 1 cm of CONTRACT.md."""
+RANDOM_ACTION_MAX_LINK_SPEED_M_S: Final = 72.0
+RANDOM_ACTION_MAX_LIMIT_OVERSHOOT_RAD: Final = math.radians(83.5)
+RANDOM_ACTION_MAX_PENETRATION_M: Final = 0.465
+"""SmokeTest, RandomAction, user decision 2: from the stock humanoid with its knee and elbow drives
+authored (sim/stock.py), under the same test at 4096 envs, seeds 1 to 3, times 1.25. Its peaks:
+Link speed 54.7 to 57.6 m/s (a hand), limit overshoot 64.0 to 66.8 deg (a shoulder x, past the
+180 deg where its rotation vector flips), Penetration 301 to 372 mm. A 64-env run samples fewer
+envs, so these leave it more room than the stock's own 64-env peaks would.
+Evidence: build/checks/B/limits/driven-*.json. The PhysicsProxy at 4096 envs reaches 89 to 98 m/s
+and 413 to 538 mm (proxy-*.json)."""
 
-DROP_MAX_IMPACT_PENETRATION_M: Final = 0.05
-"""Penetration over the whole SmokeTest Drop. CONTRACT.md started with 1 cm for the whole phase.
-That is out of reach at the stock task's 1/60 s step, so 1 cm now holds at rest
-(MAX_PENETRATION_M) and this limit guards against Colliders falling through the ground.
-Evidence, Drop with 64 envs at 1/60 s, seeds 1 to 3:
-- The deepest overlap is 24 to 31 mm, always against the ground. PhysX's separations match the
-  overlap computed from Link poses and Collider shapes within 0.01 mm.
-- Overlap over 1 cm is not limited to fast impacts. The penetrating Link approaches at 1.2 to
-  7.9 m/s, and feet at their first touchdown, at 1.2 to 2.3 m/s, sink 10 to 13 mm.
-- Over the last 50 steps the deepest overlap is under 0.05 mm.
-- It scales with the step: 61 mm at 1/60 s and 20 mm at 1/120 s without the contact offset.
-  The stock humanoid reaches 76 mm on the same Drop. More solver iterations, speculative CCD
-  and effort caps did not lower it.
-Whether footfall overlap must stay under 1 cm, as M3 and M5 check feet, is open."""
+PENETRATION_BASE_M: Final = 0.01
+PENETRATION_SPEED_FACTOR: Final = 0.26
+"""Penetration rule of the SmokeTest Drop, user decision 1: a contact's depth is at most
+PENETRATION_BASE_M, CONTRACT.md's 1 cm, plus this times its approach speed times the physics
+step. A body that closes at v sinks up to v dt in one step before PhysX sees the contact.
+
+Fitted to the PhysicsProxy's Drop contacts, 64 envs, seeds 1 to 3, with a 1.25 margin: the
+binding contact sinks 30.0 mm at 5.88 m/s, which needs 0.204. The stock humanoid with its knee and
+elbow drives authored needs 0.95 (51.3 mm at 2.62 m/s) and breaks this rule on 442 contacts.
+Evidence: build/checks/d1/fit.json and penetration-vs-approach.png.
+
+RandomAction is judged by RANDOM_ACTION_MAX_PENETRATION_M instead. Its drives push Links into
+each other and into the ground at low speed (the PhysicsProxy: 101 mm at 0.2 m/s), which no
+speed term describes: the same fit needs k of 27 there, and the stock humanoid more."""
