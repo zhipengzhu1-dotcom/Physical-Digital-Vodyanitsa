@@ -285,12 +285,12 @@ def run_phase(
     max_speed = max_drift = deepest = 0.0
     worst = (-math.inf, 0.0, 0.0)
     """The contact furthest over the Penetration rule: its excess, depth and approach speed."""
-    overshoot_by_dof = torch.zeros(limits.shape[1], device=device)
-    speed_by_link = torch.zeros(len(links), device=device)
+    overshoot_by_dof = torch.zeros(limits.shape[1], device=device, dtype=torch.float64)
+    speed_by_link = torch.zeros(len(links), device=device, dtype=torch.float64)
     contacts = busiest = 0
     physics_wall = 0.0
     speeds: list[torch.Tensor] = []
-    still = torch.zeros(ground + 1, 3, device=device)
+    still = torch.zeros(ground + 1, 3, device=device, dtype=torch.float64)
     velocities = [still, still]
     """Flat body velocities after each of the last two steps, the ground still in the last row."""
     scatter: list[torch.Tensor] = []
@@ -317,7 +317,8 @@ def run_phase(
             dim=1,
         )
         non_finite |= bool((~torch.isfinite(state)).any())
-        joint_pos, velocity = finite(joint_pos), finite(velocity)
+        # float64: float32 norms of a blowup's finite velocities overflow to infinity.
+        joint_pos, velocity = finite(joint_pos).double(), finite(velocity).double()
         speed = velocity.norm(dim=-1)
         max_speed = max(max_speed, float(speed.max()))
         speed_by_link = torch.maximum(speed_by_link, speed.max(dim=0).values)
