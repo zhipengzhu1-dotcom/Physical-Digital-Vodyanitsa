@@ -4,7 +4,9 @@
 # pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false
 # pyright: reportUnknownVariableType=false, reportUnknownArgumentType=false
 
+import statistics
 import threading
+import time
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Self
@@ -38,11 +40,35 @@ def read_gpu() -> Gpu | None:
         pynvml.nvmlShutdown()
 
 
+@dataclass(frozen=True)
+class GpuLoad:
+    utilisation_percent: float
+    vram_in_use_mib: int
+
+
+def read_gpu_load(window_s: float = 3.0, interval_s: float = 0.2) -> GpuLoad:
+    """What every program on GPU 0 is doing: mean utilisation over a window, memory at its end."""
+    pynvml.nvmlInit()
+    try:
+        handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+        utilisation: list[int] = []
+        deadline = time.monotonic() + window_s
+        while not utilisation or time.monotonic() < deadline:
+            utilisation.append(int(pynvml.nvmlDeviceGetUtilizationRates(handle).gpu))
+            time.sleep(interval_s)
+        return GpuLoad(
+            utilisation_percent=statistics.mean(utilisation),
+            vram_in_use_mib=int(pynvml.nvmlDeviceGetMemoryInfo(handle).used) // _MIB,
+        )
+    finally:
+        pynvml.nvmlShutdown()
+
+
 class VramSampler:
     """Samples whole-device memory use of GPU 0 while a block runs.
 
     Under Windows WDDM, NVML reports no per-process memory, so the reading includes every
-    program on the GPU. `pre_launch_mib` records what was already in use.
+    program on the GPU.
     """
 
     def __init__(self, interval_s: float = 0.2) -> None:
@@ -50,15 +76,13 @@ class VramSampler:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._sample_until_stopped, daemon=True)
         self._error: pynvml.NVMLError | None = None
-        self.pre_launch_mib = 0
         self.peak_mib = 0
         self.samples = 0
 
     def __enter__(self) -> Self:
         pynvml.nvmlInit()
         self._handle = pynvml.nvmlDeviceGetHandleByIndex(0)
-        self.pre_launch_mib = self._used_mib()
-        self.peak_mib = self.pre_launch_mib
+        self.peak_mib = self._used_mib()
         self.samples = 1
         self._thread.start()
         return self

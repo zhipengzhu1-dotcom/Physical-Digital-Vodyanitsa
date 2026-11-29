@@ -16,6 +16,7 @@ from rig2sim.core.perf import (
     append_record,
     baseline_runs,
     baseline_s_per_1000_steps,
+    find_noise,
     judge,
     load_history,
 )
@@ -24,10 +25,12 @@ from rig2sim.core.thresholds import (
     BASELINE_RUNS,
     EXPORT_ACTION_TOLERANCE,
     MAX_PEAK_VRAM_MIB,
+    QUIET_MAX_GPU_UTILISATION,
+    QUIET_MAX_VRAM_IN_USE_MIB,
     SPEED_TOLERANCE,
 )
 from rig2sim.verify.host import check_stack_pin, git_commit
-from rig2sim.verify.nvml import Gpu, VramSampler, read_gpu
+from rig2sim.verify.nvml import Gpu, VramSampler, read_gpu, read_gpu_load
 from rig2sim.verify.repo import BUILD_DIR, DOTENV, PERF_HISTORY, REPO_ROOT, environment_script
 
 EULA_URL = "https://docs.omniverse.nvidia.com/platform/latest/common/NVIDIA_Omniverse_License_Agreement.html"
@@ -70,6 +73,8 @@ def run_train(*, task: str, num_envs: int, rebaseline_reason: str | None, clip: 
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_dir = BUILD_DIR / "train" / task / stamp
     run_dir.mkdir(parents=True)
+    load = read_gpu_load()
+    noise = find_noise(load.utilisation_percent, load.vram_in_use_mib)
     print(f"training {spec.gym_id} with {num_envs} envs; log: {run_dir / 'train.log'}", flush=True)
     with VramSampler() as vram:
         started = time.perf_counter()
@@ -104,12 +109,14 @@ def run_train(*, task: str, num_envs: int, rebaseline_reason: str | None, clip: 
         train_wall_s=_training_loop_seconds(run_dir / "train.log"),
         total_wall_s=total_wall_s,
         peak_vram_mib=vram.peak_mib,
-        pre_launch_vram_mib=vram.pre_launch_mib,
+        pre_launch_vram_mib=load.vram_in_use_mib,
+        pre_launch_gpu_utilisation=load.utilisation_percent,
         vram_samples=vram.samples,
         gpu=gpu.name,
         stack=pin,
         git_commit=git_commit(),
         rebaseline_reason=rebaseline_reason,
+        noise=tuple(noise),
         failures=(),
     )
     if record.num_envs != num_envs:
@@ -268,14 +275,18 @@ def _record_clip(
 def _baseline_summary(record: PerfRecord, baseline: list[PerfRecord]) -> str:
     speed = baseline_s_per_1000_steps(baseline)
     if speed is not None:
+        judged = (
+            "not judged, the machine was not quiet"
+            if record.noise
+            else f"tolerance +{SPEED_TOLERANCE:.0%}"
+        )
         return (
             f"{speed:.2f} s per 1000 steps, the median of {BASELINE_RUNS} runs from "
             f"{baseline[0].recorded_at:%Y-%m-%d %H:%M}Z to {baseline[-1].recorded_at:%H:%M}Z; "
-            f"this run {record.s_per_1000_steps / speed - 1:+.1%} "
-            f"(tolerance +{SPEED_TOLERANCE:.0%})"
+            f"this run {record.s_per_1000_steps / speed - 1:+.1%} ({judged})"
         )
-    counted = len(baseline) + (0 if record.failures else 1)
-    forming = f"forming, {counted} of {BASELINE_RUNS} runs with this one; speed not judged"
+    counted = len(baseline) + (0 if record.failures or record.noise else 1)
+    forming = f"forming, {counted} of {BASELINE_RUNS} runs so far; speed not judged"
     if record.rebaseline_reason is None:
         return forming
     return f"{forming}. Rebaselined: {record.rebaseline_reason}"
@@ -314,7 +325,14 @@ def _print_summary(
         (
             "Peak VRAM",
             f"{record.peak_vram_mib} MiB whole device over {record.vram_samples} NVML samples "
-            f"(limit {MAX_PEAK_VRAM_MIB}); {record.pre_launch_vram_mib} MiB in use before launch",
+            f"(limit {MAX_PEAK_VRAM_MIB})",
+        ),
+        (
+            "Before launch",
+            f"GPU utilisation {record.pre_launch_gpu_utilisation:.0f}% "
+            f"(quiet up to {QUIET_MAX_GPU_UTILISATION:.0f}%), "
+            f"{record.pre_launch_vram_mib} MiB in use (quiet up to {QUIET_MAX_VRAM_IN_USE_MIB}): "
+            f"{'noisy' if record.noise else 'quiet'}",
         ),
     ]
     rows.append(("Baseline", _baseline_summary(record, baseline)))
@@ -334,6 +352,8 @@ def _print_summary(
     print(f"\n== verify train --task {task} ==")
     for label, value in rows:
         print(f"{label:<15}{value}")
+    for reason in record.noise:
+        print(f"NOISY: {reason}")
     for failure in record.failures:
         print(f"FAIL: {failure}")
     print("FAIL" if record.failures else "PASS")

@@ -14,11 +14,18 @@ from rig2sim.core.perf import (
     append_record,
     baseline_runs,
     baseline_s_per_1000_steps,
+    find_noise,
     judge,
     load_history,
 )
 from rig2sim.core.stack import StackPin
-from rig2sim.core.thresholds import BASELINE_RUNS, MAX_PEAK_VRAM_MIB, SPEED_TOLERANCE
+from rig2sim.core.thresholds import (
+    BASELINE_RUNS,
+    MAX_PEAK_VRAM_MIB,
+    QUIET_MAX_GPU_UTILISATION,
+    QUIET_MAX_VRAM_IN_USE_MIB,
+    SPEED_TOLERANCE,
+)
 
 PIN = StackPin.model_validate(
     {
@@ -44,11 +51,13 @@ def record(**changes: Any) -> PerfRecord:
         "total_wall_s": 150.0,
         "peak_vram_mib": 12000,
         "pre_launch_vram_mib": 5000,
+        "pre_launch_gpu_utilisation": 17.0,
         "vram_samples": 700,
         "gpu": "NVIDIA GeForce RTX 5090",
         "stack": PIN,
         "git_commit": None,
         "rebaseline_reason": None,
+        "noise": (),
         "failures": (),
     }
     return PerfRecord(**(fields | changes))
@@ -147,6 +156,31 @@ def test_rebaseline_starts_the_baseline_again_from_that_run() -> None:
 def test_run_that_asks_for_a_rebaseline_has_no_baseline_itself() -> None:
     history = runs(96.0, 94.0, 100.0, 101.0, 102.0)
     assert baseline_runs(history, record(rebaseline_reason="quieter machine")) == []
+
+
+def test_machine_is_quiet_up_to_both_limits_and_noisy_past_either() -> None:
+    assert find_noise(QUIET_MAX_GPU_UTILISATION, QUIET_MAX_VRAM_IN_USE_MIB) == []
+    assert len(find_noise(QUIET_MAX_GPU_UTILISATION + 0.1, QUIET_MAX_VRAM_IN_USE_MIB)) == 1
+    assert len(find_noise(QUIET_MAX_GPU_UTILISATION, QUIET_MAX_VRAM_IN_USE_MIB + 1)) == 1
+    assert len(find_noise(100.0, 3 * QUIET_MAX_VRAM_IN_USE_MIB)) == 2
+
+
+def test_noisy_runs_do_not_set_a_baseline() -> None:
+    noisy = record(train_wall_s=300.0, noise=("GPU utilisation 80% before launch is over 30%",))
+    quiet = runs(96.0, 94.0, 100.0, 101.0, 102.0)
+    assert baseline_runs([noisy, *quiet], record()) == quiet
+
+
+@given(slowdown=st.floats(0.0, 5.0))
+def test_noisy_run_neither_passes_nor_fails_on_speed(slowdown: float) -> None:
+    baseline = record(train_wall_s=100.0).s_per_1000_steps
+    noisy = record(train_wall_s=100.0 * (1 + slowdown), noise=("another program held the GPU",))
+    assert judge(noisy, baseline) == []
+
+
+def test_noisy_run_still_fails_on_vram() -> None:
+    noisy = record(peak_vram_mib=MAX_PEAK_VRAM_MIB, noise=("another program held the GPU",))
+    assert len(judge(noisy, None)) == 1
 
 
 def test_run_under_the_vram_limit_and_as_fast_as_baseline_passes() -> None:
