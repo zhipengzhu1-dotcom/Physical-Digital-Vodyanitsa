@@ -31,11 +31,16 @@ def git(*arguments: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def listed(*arguments: str) -> list[str]:
+def listed(command: str, *arguments: str) -> list[str]:
     """The paths a git listing command prints, read NUL-separated so any file name survives."""
-    listing = git(*arguments, "-z")
+    listing = git(command, "-z", *arguments)
     assert listing.returncode == 0, listing.stderr
     return [name for name in listing.stdout.split("\0") if name]
+
+
+def test_listing_limited_to_a_path_still_gives_clean_names() -> None:
+    """`-z` after a `--` would be read as a path, and every name would end in a newline."""
+    assert listed("ls-files", "--", "pyproject.toml") == ["pyproject.toml"]
 
 
 def with_asset_extension(paths: list[str]) -> list[str]:
