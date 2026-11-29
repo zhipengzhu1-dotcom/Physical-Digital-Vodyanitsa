@@ -9,8 +9,8 @@ DOF values carry over, with three changes:
   torso or thighs, the shoulder abducts by the smallest angle that clears them.
 - Foot contact: where a stock foot stands, within 1 cm of that frame's lowest stock sole, and
   hers is higher than 1 cm, the hip, knee and ankle turn to set it straight down on the ground
-  with its rotation kept. Her legs are not the stock humanoid's, so the same DOF values leave
-  one foot of a double stance in the air.
+  with its rotation kept, ramped in and out over PLANT_RAMP_FRAMES. Her legs are not the stock
+  humanoid's, so the same DOF values leave one foot of a double stance in the air.
 
 The root, the torso, takes the stock torso's rotation and its horizontal travel scaled by leg
 length. Its height puts her lowest sole on the ground in every frame: the stock clip always has a
@@ -33,6 +33,7 @@ from rig2sim.core.motion import (
     sole_heights,
 )
 from rig2sim.core.proxy_spec import Box, PhysicsProxySpec, link_poses
+from rig2sim.core.thresholds import MOTION_DIRECTION_TOLERANCE_RAD
 
 ARM: Final = ("upper_arm", "lower_arm", "hand")
 BODY: Final = ("pelvis", "torso", "right_thigh", "left_thigh")
@@ -44,6 +45,13 @@ MAX_ABDUCTION_RAD: Final = math.radians(90)
 CLEARANCE_SEARCH_M: Final = 0.05
 """Arm-body pairs whose bounding spheres are farther apart than this are clear."""
 STANCE_BAND_M: Final = 0.01
+PLANT_RAMP_FRAMES: Final = 10
+"""Foot contact ramps a foot's drop in and out over this many frames, 0.2 s at 30 fps, so the
+hip, knee and ankle turns that set it down never jump within one frame."""
+SMOOTH_FRAMES: Final = 5
+"""The leg corrections are averaged over this many frames, centred. A frame counts as adjusted
+for foot contact where a joint turns more than half the direction check's tolerance, so a
+smaller turn stays under that check."""
 
 
 @dataclass(frozen=True)
@@ -79,6 +87,7 @@ def retarget(
     double = kept = unplanted = 0
     lift_where_stood = 0.0
     closest = math.inf
+    planned: list[tuple[dict[str, float], tuple[str, g.Pose], float, list[str]]] = []
     for frame in range(source.frames):
         values = dict(zip(source.dof_names, source.dof_positions[frame], strict=True))
         for name, value in list(values.items()):
@@ -112,34 +121,79 @@ def retarget(
                 )
         poses = link_poses(spec, values, anchor)
         lift = -min(sole_heights(spec, poses).values())
-        poses = {name: (g.add(p, (0.0, 0.0, lift)), q) for name, (p, q) in poses.items()}
         theirs = _stock_soles(source, frame, stock_foot)
         ground = min(theirs.values())
-        standing = [side for side in ("right", "left") if theirs[side] - ground <= STANCE_BAND_M]
-        for side in standing:
-            height = sole_heights(spec, poses)[side]
-            if height <= STANCE_BAND_M:
+        planned.append(
+            (
+                values,
+                anchor,
+                lift,
+                [side for side in ("right", "left") if theirs[side] - ground <= STANCE_BAND_M],
+            )
+        )
+    # Foot contact, planned over the whole clip: each foot's drop ramps in and out over
+    # PLANT_RAMP_FRAMES on both sides of the frames that need it, so no joint jumps a frame.
+    floats: dict[str, list[float]] = {"right": [], "left": []}
+    for values, anchor, lift, standing in planned:
+        heights = sole_heights(spec, _lifted(link_poses(spec, values, anchor), lift))
+        for side in ("right", "left"):
+            needed = side in standing and heights[side] > STANCE_BAND_M
+            floats[side].append(heights[side] if needed else 0.0)
+    planted_values: list[dict[str, float]] = []
+    for frame, (values, anchor, lift, standing) in enumerate(planned):
+        poses = _lifted(link_poses(spec, values, anchor), lift)
+        for side in ("right", "left"):
+            drop = min(
+                max(
+                    floats[side][other] * (1 - abs(other - frame) / PLANT_RAMP_FRAMES)
+                    for other in range(
+                        max(0, frame - PLANT_RAMP_FRAMES + 1),
+                        min(len(planned), frame + PLANT_RAMP_FRAMES),
+                    )
+                ),
+                sole_heights(spec, poses)[side],
+            )
+            if drop <= 1e-6:
                 continue
-            planted = _planted(spec, values, poses, side, height)
+            planted = _planted(spec, values, poses, side, drop)
             if planted is None:
-                unplanted += 1
-                continue
-            for joint, turn in _turns(spec, values, planted, side).items():
-                adjustments.append(
-                    Adjustment(frame=frame, joint=joint, reason="foot contact", amount_rad=turn)
-                )
+                unplanted += side in standing
+                planted = _deepest_planted(spec, values, poses, side, drop)
+                if planted is None:
+                    continue
             values = planted
-            poses = {
-                name: (g.add(p, (0.0, 0.0, lift)), q)
-                for name, (p, q) in link_poses(spec, values, anchor).items()
-            }
+            poses = _lifted(link_poses(spec, values, anchor), lift)
+        planted_values.append(values)
+    # The corrections the legs need change fastest where a leg is nearly straight; a centred
+    # average over SMOOTH_FRAMES keeps their frame-to-frame steps near the stock clip's.
+    legs = [
+        name for name in source.dof_names if "_hip" in name or "_knee" in name or "_ankle" in name
+    ]
+    half = SMOOTH_FRAMES // 2
+    count = len(planned)
+    for frame, (values, anchor, lift, standing) in enumerate(planned):
+        window = range(max(0, frame - half), min(count, frame + half + 1))
+        smoothed = dict(values)
+        for name in legs:
+            correction = sum(planted_values[f][name] - planned[f][0][name] for f in window)
+            dof = dofs[name]
+            smoothed[name] = min(max(values[name] + correction / len(window), dof.lower), dof.upper)
+        for side in ("right", "left"):
+            turns = _turns(spec, values, smoothed, side)
+            if max(turns.values()) > MOTION_DIRECTION_TOLERANCE_RAD / 2:
+                for joint, turn in turns.items():
+                    adjustments.append(
+                        Adjustment(frame=frame, joint=joint, reason="foot contact", amount_rad=turn)
+                    )
+        poses = link_poses(spec, smoothed, anchor)
+        poses = _lifted(poses, max(lift, -min(sole_heights(spec, poses).values())))
         hers = sole_heights(spec, poses)
         for side in standing:
             lift_where_stood = max(lift_where_stood, hers[side])
         if len(standing) == 2:
             double += 1
             kept += all(hers[side] <= STANCE_BAND_M for side in standing)
-        positions.append(tuple(values[name] for name in source.dof_names))
+        positions.append(tuple(smoothed[name] for name in source.dof_names))
         frames.append(poses)
     return Retargeted(
         clip=_with_velocities(source, positions, frames),
@@ -151,6 +205,10 @@ def retarget(
         horizontal_scale=scale,
         closest_arm_to_body_m=closest,
     )
+
+
+def _lifted(poses: dict[str, g.Pose], lift: float) -> dict[str, g.Pose]:
+    return {name: (g.add(p, (0.0, 0.0, lift)), q) for name, (p, q) in poses.items()}
 
 
 def _joint(dof: str) -> str:
@@ -260,6 +318,26 @@ def _planted(
     if any(not dofs[name].lower <= trial[name] <= dofs[name].upper for name in trial):
         return None
     return trial
+
+
+def _deepest_planted(
+    spec: PhysicsProxySpec,
+    values: dict[str, float],
+    poses: dict[str, g.Pose],
+    side: str,
+    drop: float,
+) -> dict[str, float] | None:
+    """The largest part of `drop` the leg can make within reach and limits, to 0.1 mm, so a
+    foot set down in the frames around keeps as much of it as the leg allows here."""
+    low, high, best = 0.0, drop, None
+    while high - low > 1e-4:
+        middle = (low + high) / 2
+        trial = _planted(spec, values, poses, side, middle)
+        if trial is None:
+            high = middle
+        else:
+            low, best = middle, trial
+    return best
 
 
 def _turns(

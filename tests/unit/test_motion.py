@@ -211,3 +211,16 @@ def test_joint_velocities_are_child_frame_angular_velocity_as_physx_reads_them()
     assert middle == pytest.approx((*rate, 3.0), abs=1e-9)
     component_rate = [(frames[3][i] - frames[1][i]) * 15 for i in range(3)]
     assert max(abs(a - b) for a, b in zip(component_rate, rate, strict=True)) > 0.1
+
+
+def test_a_knee_that_jumps_in_one_frame_fails_the_step_check() -> None:
+    spec = proxy()
+    stock = stock_like(spec, swaying(spec)).every(2)
+    clip = run(spec, swaying(spec)).clip
+    knee = clip.dof_names.index("right_knee")
+    popped = tuple(
+        tuple(v + 0.5 if (frame == 1 and i == knee) else v for i, v in enumerate(row))
+        for frame, row in enumerate(clip.dof_positions)
+    )
+    failures = failures_of(broken(clip, dof_positions=popped), spec, stock, spec.spec_hash())
+    assert "right_knee turns" in failures

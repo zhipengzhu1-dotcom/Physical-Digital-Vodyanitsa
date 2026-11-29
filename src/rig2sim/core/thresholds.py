@@ -114,6 +114,10 @@ MOTION_VELOCITY_TOLERANCE: Final = 1e-3
 """M3: rad/s or m/s a stored velocity may differ from the finite differences of the stored
 positions. The file holds float32; a velocity in degrees, or one frame off, differs by more than
 0.1 here."""
+MOTION_STEP_EXCESS_RAD: Final = math.radians(5)
+"""M3: how much further a joint of the ReferenceMotion may turn between two frames than the
+same joint of the stock clip at its largest. Guessed. A knee that the foot-contact correction
+switched on in one frame jumped 32 deg where the stock's largest step is 11.4 deg."""
 MOTION_DIRECTION_TOLERANCE_RAD: Final = math.radians(0.5)
 """M3: how far a limb segment of the ReferenceMotion may point from the stock clip's segment in
 the same frame. The two share DOF values and zero pose, so they agree to the stock clip's own

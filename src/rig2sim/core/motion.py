@@ -34,6 +34,7 @@ from rig2sim.core.thresholds import (
     GROUND_TOLERANCE_M,
     MOTION_DIRECTION_TOLERANCE_RAD,
     MOTION_LIMIT_TOLERANCE_RAD,
+    MOTION_STEP_EXCESS_RAD,
     MOTION_VELOCITY_TOLERANCE,
 )
 
@@ -283,6 +284,7 @@ def motion_checks(
         _velocities(clip),
         _poses_follow_kinematics(clip, spec),
         _directions(clip, stock, adjustments),
+        _steps(clip, stock),
         _no_penetration(clip, spec),
     )
 
@@ -457,6 +459,52 @@ def _directions(clip: Clip, stock: Clip, adjustments: Sequence[Adjustment]) -> C
         else (
             f"{worst[1]} is {math.degrees(worst[0]):.2f} deg off the stock clip's at frame "
             f"{worst[2]}",
+        ),
+    )
+
+
+def joint_steps(clip: Clip) -> dict[str, float]:
+    """Each joint's largest turn between two frames: a hinge's angle change, a 3-DOF joint's
+    rotation angle."""
+    names = list(clip.dof_names)
+    largest: dict[str, float] = {}
+    for name in names:
+        joint = name[:-2] if name[-2:] in ("_x", "_y", "_z") else name
+        if joint in largest:
+            continue
+        columns = [names.index(n) for n in names if n == joint or n[:-2] == joint]
+        steps = 0.0
+        for before, after in zip(clip.dof_positions, clip.dof_positions[1:], strict=False):
+            if len(columns) == 1:
+                step = abs(after[columns[0]] - before[columns[0]])
+            else:
+                step = g.rotation_angle(
+                    g.from_rotation_vector(
+                        (before[columns[0]], before[columns[1]], before[columns[2]])
+                    ),
+                    g.from_rotation_vector(
+                        (after[columns[0]], after[columns[1]], after[columns[2]])
+                    ),
+                )
+            steps = max(steps, step)
+        largest[joint] = steps
+    return largest
+
+
+def _steps(clip: Clip, stock: Clip) -> Check:
+    hers, theirs = joint_steps(clip), joint_steps(stock)
+    excess = {joint: hers[joint] - theirs[joint] for joint in hers}
+    worst = max(excess, key=lambda joint: excess[joint])
+    return Check(
+        name="no joint turns further between two frames than the stock clip's",
+        measured=f"largest excess {math.degrees(excess[worst]):+.1f} deg ({worst}: "
+        f"{math.degrees(hers[worst]):.1f} against {math.degrees(theirs[worst]):.1f}), "
+        f"allowed {math.degrees(MOTION_STEP_EXCESS_RAD):g} deg",
+        failures=tuple(
+            f"{joint} turns {math.degrees(hers[joint]):.1f} deg in one frame, the stock clip "
+            f"{math.degrees(theirs[joint]):.1f}"
+            for joint, over in excess.items()
+            if over > MOTION_STEP_EXCESS_RAD
         ),
     )
 
