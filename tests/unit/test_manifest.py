@@ -1,8 +1,12 @@
 """INV-01: the manifest comparison finds every way a SourceAsset can differ from its pin."""
 
+import hashlib
+from pathlib import Path
+
 import pytest
 
 from rig2sim.core.manifest import find_manifest_failures, parse_manifest
+from rig2sim.verify import intake
 
 A, B = "a" * 64, "b" * 64
 
@@ -40,4 +44,30 @@ def test_file_the_manifest_does_not_list_fails() -> None:
 def test_listed_file_that_is_gone_fails() -> None:
     assert find_manifest_failures({"x": A, "y": B}, {"x": A}) == [
         "y is in the manifest and missing"
+    ]
+
+
+def test_verify_fast_fails_on_any_file_under_source_that_the_manifest_does_not_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    listed = tmp_path / "source" / "rig" / "body.pmx"
+    listed.parent.mkdir(parents=True)
+    listed.write_bytes(b"body")
+    manifest = tmp_path / "MANIFEST.sha256"
+    manifest.write_text(
+        f"{hashlib.sha256(b'body').hexdigest()} *source/rig/body.pmx\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(intake, "ASSETS_DIR", tmp_path)
+    monkeypatch.setattr(intake, "SOURCE_ASSETS_DIR", tmp_path / "source")
+    monkeypatch.setattr(intake, "MANIFEST", manifest)
+    assert intake.source_assets_match_manifest()
+
+    for unlisted in ("source/new/motion.vmd", "source/rig/.hidden"):
+        (tmp_path / unlisted).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / unlisted).write_bytes(b"x")
+    capsys.readouterr()
+    assert not intake.source_assets_match_manifest()
+    assert capsys.readouterr().out.splitlines() == [
+        "INV-01: source/new/motion.vmd is not in the manifest",
+        "INV-01: source/rig/.hidden is not in the manifest",
     ]
