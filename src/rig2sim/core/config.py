@@ -6,7 +6,7 @@ import tomllib
 from pathlib import Path
 from typing import Self
 
-from pydantic import Field, NonNegativeFloat, PositiveFloat, model_validator
+from pydantic import Field, NonNegativeFloat, PositiveFloat, PositiveInt, model_validator
 
 from rig2sim.core.bone_map import CanonicalJoint
 from rig2sim.core.stack import Frozen
@@ -62,6 +62,8 @@ class ProxyConfig(Frozen):
     radius_quantile: float = Field(gt=0, lt=1)
     extent_quantiles: tuple[float, float]
     rest_clearance_m: PositiveFloat
+    solver_position_iterations: PositiveInt
+    contact_offset_m: PositiveFloat
     mass_fractions: dict[str, PositiveFloat]
     hand_bones: HandBones
     stock: StockHumanoid

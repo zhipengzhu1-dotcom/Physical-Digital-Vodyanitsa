@@ -73,6 +73,7 @@ The `VisualRig` is a skinned mesh. Isaac Lab simulates articulated rigid bodies.
 ## Decisions to settle by prototype, not by asking
 - **D1. AMP or motion tracking.** AMP learns a style from clips and does not hold phase with one specific choreography. Per-frame tracking reproduces one clip. Try both on the stock humanoid with the stock dance clip before M4 and choose on the evidence.
 - **D2. Proxy format.** MJCF, URDF, or authoring UsdPhysics directly. Choose by which one round-trips joint limits, inertia and `Collider`s into Isaac Lab 3.0 without hand edits.
+  Settled on 2026-11-29: UsdPhysics authored directly (`sim/proxy_usd.py`), which round-trips with no differences, and `verify sim` checks that on every run. Through Isaac Lab 3.0's MJCF converter, each three-hinge joint became three revolute joints between the same two bodies, PhysX kept one of them, gains came out 57.3 times too high, and armature and self-collision were lost. URDF has no spherical joint and no capsule.
 - **D3. SecondaryMotion.** Start in Blender, on top of the baked animation. Promote a chain to passive spring-damper joints in the `PhysicsProxy` only if the Blender result looks wrong, and only if `SmokeTest` still passes with it.
 - **D4. Env count.** Choose by env-steps per second and wall-clock time to a fixed return, not by VRAM headroom.
 

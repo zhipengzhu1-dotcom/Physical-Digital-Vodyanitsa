@@ -8,6 +8,7 @@ from pathlib import Path
 
 from rig2sim.verify.evaluate import run_evaluate
 from rig2sim.verify.fast import run_fast
+from rig2sim.verify.sim import run_sim
 from rig2sim.verify.simulator import TASKS
 from rig2sim.verify.train import DEFAULT_NUM_ENVS, run_train
 
@@ -55,6 +56,11 @@ def main() -> None:
         help="Also record a 10 s clip of the trained Policy.",
     )
 
+    sim = tiers.add_parser(
+        "sim", help="SmokeTest of the PhysicsProxy, after its USD round-trip into Isaac Lab."
+    )
+    sim.add_argument("--seed", type=int, default=0, help="Seeds the Drop phase's tilts.")
+
     evaluate = tiers.add_parser(
         "evaluate",
         help="Share of 256 envs a Policy keeps upright for 10 s, without and with pushes.",
@@ -65,6 +71,8 @@ def main() -> None:
     arguments = parser.parse_args()
     if arguments.tier == "fast":
         sys.exit(run_fast())
+    if arguments.tier == "sim":
+        sys.exit(run_sim(seed=arguments.seed))
     if arguments.tier == "evaluate":
         sys.exit(run_evaluate(task=arguments.task, checkpoint=arguments.checkpoint))
     sys.exit(

@@ -11,7 +11,7 @@ import hashlib
 import math
 from typing import Annotated, Final, Literal, Self
 
-from pydantic import Field, NonNegativeFloat, PositiveFloat, model_validator
+from pydantic import Field, NonNegativeFloat, PositiveFloat, PositiveInt, model_validator
 
 from rig2sim.core import geometry as g
 from rig2sim.core.intake import Check
@@ -130,6 +130,9 @@ class PhysicsProxySpec(Frozen):
     source_sha256: Sha256
     links: Annotated[tuple[Link, ...], Field(min_length=1)]
     self_collisions: bool
+    solver_position_iterations: PositiveInt
+    contact_offset_m: PositiveFloat
+    """PhysX starts a contact when two Colliders come closer than the sum of their offsets."""
 
     @model_validator(mode="after")
     def _passes_every_check(self) -> Self:

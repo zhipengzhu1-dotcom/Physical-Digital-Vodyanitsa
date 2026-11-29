@@ -220,6 +220,8 @@ def build_proxy(
         source_sha256=skeleton.source_sha256,
         links=tuple(links),
         self_collisions=config.self_collisions,
+        solver_position_iterations=config.solver_position_iterations,
+        contact_offset_m=config.contact_offset_m,
     )
     fits = tuple(
         LinkFit(

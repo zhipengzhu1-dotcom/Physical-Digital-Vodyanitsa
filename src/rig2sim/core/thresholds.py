@@ -79,3 +79,27 @@ humanoid's are exactly zero: knees 0 to 160 deg, elbows -160 to 0 deg."""
 
 DIRECTION_CHECK_ANGLE_RAD: Final = math.radians(30)
 """Static validation: how far the direction checks flex a knee or an elbow."""
+
+ZERO_G_MAX_LINK_SPEED_M_S: Final = 0.05
+ZERO_G_MAX_JOINT_DRIFT_RAD: Final = math.radians(0.5)
+"""SmokeTest, ZeroGHold: gravity off, PD at the rest pose. CONTRACT.md starting values."""
+
+DROP_MAX_LINK_SPEED_M_S: Final = 20.0
+DROP_MAX_LIMIT_OVERSHOOT_RAD: Final = math.radians(3)
+DROP_MAX_SETTLED_LINK_SPEED_M_S: Final = 0.1
+"""SmokeTest, Drop: gravity on, random initial tilt. The settled speed is the mean Link speed
+over the last steps of the phase. CONTRACT.md starting values."""
+
+MAX_PENETRATION_M: Final = 0.01
+"""Penetration at rest: the deepest overlap PhysX reports between two Colliders, or a Collider
+and the ground, over the last steps of the SmokeTest Drop. The 1 cm of CONTRACT.md."""
+
+DROP_MAX_IMPACT_PENETRATION_M: Final = 0.05
+"""Penetration over the whole SmokeTest Drop, impacts included. CONTRACT.md started with 1 cm
+for the whole phase; this limit replaces it for impacts, from evidence (Drop, 64 envs):
+- Overlap comes only while Links hit the ground at 6 to 9 m/s. From step 150 on it is under
+  0.5 mm, and over the last 50 steps there is none.
+- It scales with the physics step: 61 mm at the stock task's 1/60 s, 20 mm at 1/120 s.
+- The stock humanoid, under the same Drop, reaches 76 mm at 1/60 s and 50 mm at 1/120 s.
+- The PhysicsProxy's 5 cm contact offset brings it to 24 to 31 mm over seeds 1 to 3. More
+  solver iterations, speculative CCD and effort limits did not bring it lower."""

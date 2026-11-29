@@ -10,12 +10,13 @@ from isaaclab.app import launch_simulation
 
 
 @contextlib.contextmanager
-def simulation(env_cfg: Any, args: Any) -> Iterator[None]:
+def simulation(cfg: Any, args: Any) -> Iterator[Any]:
     """`launch_simulation` closes Kit, and ends the process, when its block ends. A traceback
-    that leaves the block is lost with it, so this prints it first."""
-    with launch_simulation(env_cfg, args):
+    that leaves the block is lost with it, so this prints it first. Yields what
+    `launch_simulation` yields: the resolved physics config."""
+    with launch_simulation(cfg, args) as physics:
         try:
-            yield
+            yield physics
         except BaseException:
             traceback.print_exc()
             sys.stderr.flush()

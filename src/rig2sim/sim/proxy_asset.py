@@ -1,0 +1,46 @@
+"""The Isaac Lab articulation config of the PhysicsProxy: the stock humanoid's, with the
+PhysicsProxy's USD in place of its own. Self-collision, rigid body settings and the actuator model
+stay the stock humanoid's. Solver position iterations and the contact offset come from the
+PhysicsProxySpec, which sets them from SmokeTest evidence (config/vodyanitsa.toml)."""
+
+from pathlib import Path
+
+from isaaclab.actuators import ImplicitActuatorCfg
+from isaaclab.assets import ArticulationCfg
+from isaaclab.utils import replace
+from isaaclab_assets import HUMANOID_28_CFG
+from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxCollisionCfg
+
+from rig2sim.core.proxy_spec import PhysicsProxySpec
+
+
+def proxy_articulation_cfg(usd: Path, spec: PhysicsProxySpec) -> ArticulationCfg:
+    """Spawned at rest: the root Link at its rest origin and every joint at zero."""
+    root = next(link for link in spec.links if link.parent is None)
+    articulation = [
+        replace(props, solver_position_iteration_count=spec.solver_position_iterations)
+        if isinstance(props, PhysxArticulationCfg)
+        else props
+        for props in HUMANOID_28_CFG.spawn.articulation_props
+    ]
+    return replace(
+        HUMANOID_28_CFG,
+        spawn=replace(
+            HUMANOID_28_CFG.spawn,
+            usd_path=str(usd),
+            activate_contact_sensors=True,
+            articulation_props=articulation,
+            collision_props=PhysxCollisionCfg(
+                contact_offset=spec.contact_offset_m, rest_offset=0.0
+            ),
+        ),
+        init_state=ArticulationCfg.InitialStateCfg(pos=root.origin, joint_pos={".*": 0.0}),
+        actuators={
+            "body": ImplicitActuatorCfg(
+                joint_names_expr=[".*"],
+                stiffness=None,
+                damping=None,
+                joint_velocity_limit={".*": 100.0},
+            )
+        },
+    )

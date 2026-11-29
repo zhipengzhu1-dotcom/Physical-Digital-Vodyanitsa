@@ -3,6 +3,8 @@
 Isaac Lab 3.0 split every write_*_to_sim method into write_*_to_sim_index and
 write_*_to_sim_mask (docs/source/isaaclab/migrating.rst at the pinned commit). The 2.x names
 still forward with a DeprecationWarning, so only a check on the source catches them.
+InteractiveScene.write_data_to_sim is not one of them: 3.0 keeps it, and its own DirectRLEnv
+calls it.
 """
 
 import ast
@@ -10,7 +12,7 @@ import re
 from pathlib import Path
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src"
-ISAACLAB_2_WRITE_METHOD = re.compile(r"^write_\w+_to_sim$")
+ISAACLAB_2_WRITE_METHOD = re.compile(r"^write_(?!data_to_sim$)\w+_to_sim$")
 
 
 def isaaclab_2_write_calls(source: str) -> list[str]:
@@ -31,6 +33,7 @@ def test_check_tells_the_2x_method_from_its_3_0_replacements() -> None:
     assert (
         isaaclab_2_write_calls("robot.write_root_pose_to_sim_mask(root_pose=p, env_mask=m)") == []
     )
+    assert isaaclab_2_write_calls("scene.write_data_to_sim()") == []
 
 
 def test_source_uses_no_isaaclab_2_write_method() -> None:
