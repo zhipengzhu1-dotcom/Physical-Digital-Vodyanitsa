@@ -78,6 +78,6 @@ The `VisualRig` is a skinned mesh. Isaac Lab simulates articulated rigid bodies.
 ## Always pause for the human
 - Anything that would write under `assets/source/`.
 - Installing or changing software outside the project environment: drivers, Blender, add-ons.
-- The first push to a remote, and any change to what git tracks or ignores.
+- A change to `.gitignore`, or to anything tracked under `assets/`. Other pushes go without asking, because the pre-push hook in `.githooks/` runs `verify fast` and stops a push that fails it.
 - Choosing or downloading a motion or any other asset from the internet. Assets that Isaac Lab itself fetches to run one of its stock tasks are exempt.
 - A milestone's Stop condition.

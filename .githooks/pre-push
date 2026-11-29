@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs before every `git push`. A failing `verify fast` stops the push (CONTRACT.md).
+# Enable it once per clone: git config core.hooksPath .githooks
+exec uv run verify fast
