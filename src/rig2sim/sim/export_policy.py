@@ -2,7 +2,9 @@
 
 Runs inside Isaac Lab. It plays the Policy, records the observations and the Policy's mean
 actions, traces the same `agent.act` call to ONNX, then runs the ONNX file on the recorded
-observations with onnxruntime and writes the largest action difference.
+observations with onnxruntime and writes the largest action difference. It then scales the
+Policy's weights and writes the same difference for that mismatched Policy, which has to be
+large for the first number to mean anything.
 
     python -m rig2sim.sim.export_policy --task <gym id> --algorithm AMP \
         --checkpoint <agent.pt> --out <dir>
@@ -14,6 +16,7 @@ from pathlib import Path
 from isaaclab.app import add_launcher_args, launch_simulation
 
 from rig2sim.core.export import ExportedPolicySpec
+from rig2sim.core.thresholds import EXPORT_MISMATCH_WEIGHT_SCALE
 
 ONNX_NAME = "policy.onnx"
 SPEC_NAME = "exported_policy.json"
@@ -104,6 +107,16 @@ def main() -> None:
         np.savez(
             args.out / RECORDING_NAME, observations=policy_observations, actions=policy_actions
         )
+
+        with torch.no_grad():
+            for parameter in agent.policy.parameters():
+                parameter.mul_(EXPORT_MISMATCH_WEIGHT_SCALE)
+            mismatched_actions = np.concatenate(
+                [
+                    mean_actions(torch.from_numpy(step).to(observations.device)).cpu().numpy()
+                    for step in recorded_observations
+                ]
+            ).astype(np.float32)
         spec = ExportedPolicySpec(
             task_id=args.task,
             checkpoint=str(args.checkpoint),
@@ -112,6 +125,9 @@ def main() -> None:
             control_dt_s=float(env.unwrapped.step_dt),
             parity_samples=policy_observations.shape[0],
             max_abs_action_error=float(np.abs(exported_actions - policy_actions).max()),
+            mismatched_policy_max_abs_action_error=float(
+                np.abs(exported_actions - mismatched_actions).max()
+            ),
         )
         (args.out / SPEC_NAME).write_text(spec.model_dump_json(indent=2) + "\n", encoding="utf-8")
         print(f"[export_policy] wrote {onnx_path}; {spec.model_dump_json()}")

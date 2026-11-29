@@ -29,3 +29,28 @@ The runs behind the first baseline started with 5,469 to 5,762 MiB in use."""
 
 EXPORT_ACTION_TOLERANCE: Final = 1e-4
 """Largest absolute action difference allowed between an ExportedPolicy and its Policy."""
+
+EXPORT_MISMATCH_WEIGHT_SCALE: Final = 1.01
+"""The mismatched Policy that the parity check must refuse: every weight scaled by this.
+Measured on the stock Policy: it differs from the ExportedPolicy by 2.8e-2, the Policy itself
+by 3.6e-7."""
+
+CLIP_SUBJECT_MIN_CHANGE: Final = 16
+"""Out of 255. A pixel belongs to the moving subject of a clip when it differs from the still
+background by more than this."""
+
+CLIP_SUBJECT_MIN_FRAME_FRACTION: Final = 0.001
+CLIP_SUBJECT_MAX_FRAME_FRACTION: Final = 0.25
+"""A frame shows a subject when the moving pixels are between these shares of the frame.
+Measured on two 1280x720 stock clips: with the humanoid in view they are 0.20% of the frame at
+the least and 0.34% in the median frame, with it almost out of view 0.05% in the median frame,
+and a blank first frame differs in 99%."""
+
+CLIP_BORDER_FRACTION: Final = 0.05
+CLIP_MAX_SUBJECT_SHARE_IN_BORDER: Final = 0.25
+"""A subject is clear of the frame border when at most this share of its pixels lies in the
+outer band, which is CLIP_BORDER_FRACTION of the frame on each side. Measured on the same two
+clips: under 1% with the humanoid in mid-frame, 63% in the median frame with it cut off."""
+
+CLIP_MIN_FRAMED_FRACTION: Final = 0.9
+"""Share of the frames looked at that must show the subject clear of the border."""

@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rig2sim.core.export import ExportedPolicySpec
+from rig2sim.core.clip import ClipFraming, judge_framing
+from rig2sim.core.export import ExportedPolicySpec, judge_export
 from rig2sim.core.perf import (
     PerfRecord,
     append_record,
@@ -24,6 +25,7 @@ from rig2sim.core.stack import StackPin
 from rig2sim.core.thresholds import (
     BASELINE_RUNS,
     EXPORT_ACTION_TOLERANCE,
+    EXPORT_MISMATCH_WEIGHT_SCALE,
     MAX_PEAK_VRAM_MIB,
     QUIET_MAX_GPU_UTILISATION,
     QUIET_MAX_VRAM_IN_USE_MIB,
@@ -129,22 +131,24 @@ def run_train(*, task: str, num_envs: int, rebaseline_reason: str | None, clip: 
     exported = _export_policy(spec, checkpoint, export_dir, environment)
     if exported is None:
         failures.append("the policy export did not finish")
-    elif exported.max_abs_action_error > EXPORT_ACTION_TOLERANCE:
-        failures.append(
-            f"ExportedPolicy differs from the Policy by {exported.max_abs_action_error:.2e}, "
-            f"over the {EXPORT_ACTION_TOLERANCE:.0e} limit"
-        )
+    else:
+        failures += judge_export(exported)
 
     clip_path = None
+    framing = None
     if clip and exported is not None:
         clip_steps = round(CLIP_SECONDS / exported.control_dt_s)
         clip_path = _record_clip(spec, checkpoint, environment, clip_steps)
-    if clip and clip_path is None:
-        failures.append("no clip was recorded")
+    if clip_path is not None:
+        framing = _measure_clip_framing(clip_path, environment)
+    if framing is not None:
+        failures += judge_framing(framing)
+    elif clip:
+        failures.append("no clip was recorded and measured")
 
     record = record.model_copy(update={"failures": tuple(failures)})
     append_record(PERF_HISTORY, record)
-    _print_summary(task, spec, gpu, pin, record, baseline, exported, clip_path)
+    _print_summary(task, spec, gpu, pin, record, baseline, exported, clip_path, framing)
     return 1 if failures else 0
 
 
@@ -272,6 +276,25 @@ def _record_clip(
     return videos[-1] if played and videos else None
 
 
+def _measure_clip_framing(clip_path: Path, environment: dict[str, str]) -> ClipFraming | None:
+    """Decode the clip with the Isaac Lab interpreter's packages and measure its framing."""
+    framing_file = clip_path.with_suffix(".framing.json")
+    measured = _run_logged(
+        [
+            sys.executable,
+            *("-m", "rig2sim.sim.clip_framing"),
+            *("--clip", str(clip_path)),
+            *("--out", str(framing_file)),
+        ],
+        cwd=clip_path.parent,
+        environment=environment,
+        log=clip_path.with_suffix(".framing.log"),
+    )
+    if not measured or not framing_file.exists():
+        return None
+    return ClipFraming.model_validate_json(framing_file.read_text(encoding="utf-8"))
+
+
 def _baseline_summary(record: PerfRecord, baseline: list[PerfRecord]) -> str:
     speed = baseline_s_per_1000_steps(baseline)
     if speed is not None:
@@ -301,6 +324,7 @@ def _print_summary(
     baseline: list[PerfRecord],
     exported: ExportedPolicySpec | None,
     clip_path: Path | None,
+    framing: ClipFraming | None,
 ) -> None:
     rows = [
         ("GPU", f"{gpu.name}, {gpu.total_mib} MiB, driver {gpu.driver}"),
@@ -342,11 +366,21 @@ def _print_summary(
                 "ExportedPolicy",
                 f"max action error {exported.max_abs_action_error:.2e} over "
                 f"{exported.parity_samples} recorded observations "
-                f"(limit {EXPORT_ACTION_TOLERANCE:.0e})",
+                f"(limit {EXPORT_ACTION_TOLERANCE:.0e}); a Policy with weights scaled by "
+                f"{EXPORT_MISMATCH_WEIGHT_SCALE} differs by "
+                f"{exported.mismatched_policy_max_abs_action_error:.2e}",
             )
         )
     if clip_path is not None:
         rows.append(("Clip", str(clip_path)))
+    if framing is not None:
+        rows.append(
+            (
+                "Clip framing",
+                f"subject clear of the frame border in {framing.frames_framed} of "
+                f"{framing.frames} frames looked at",
+            )
+        )
     rows.append(("Record", f"appended to {PERF_HISTORY.relative_to(REPO_ROOT)}"))
 
     print(f"\n== verify train --task {task} ==")

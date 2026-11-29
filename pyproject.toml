@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Vodyanitsa SourceAsset to a simulated PhysicsProxy, a trained Policy, and a Bake onto the VisualRig."
 requires-python = "==3.12.*"
 dependencies = [
+    "numpy>=2",
     "nvidia-ml-py>=13",
     "pydantic>=2.11",
 ]
