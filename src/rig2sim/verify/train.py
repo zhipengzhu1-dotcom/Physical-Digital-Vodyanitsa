@@ -1,0 +1,328 @@
+"""`verify train`: a fixed-seed short training run, measured against perf/history.jsonl."""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from rig2sim.core.export import ExportedPolicySpec
+from rig2sim.core.perf import PerfRecord, append_record, find_baseline, judge, load_history
+from rig2sim.core.stack import StackPin
+from rig2sim.core.thresholds import (
+    EXPORT_ACTION_TOLERANCE,
+    MAX_PEAK_VRAM_MIB,
+    SPEED_TOLERANCE,
+)
+from rig2sim.verify.host import check_stack_pin, git_commit
+from rig2sim.verify.nvml import Gpu, VramSampler, read_gpu
+from rig2sim.verify.repo import BUILD_DIR, DOTENV, PERF_HISTORY, REPO_ROOT, environment_script
+
+EULA_URL = "https://docs.omniverse.nvidia.com/platform/latest/common/NVIDIA_Omniverse_License_Agreement.html"
+CLIP_SECONDS = 10
+
+
+@dataclass(frozen=True)
+class Task:
+    gym_id: str
+    rl_library: str
+    algorithm: str
+    iterations: int
+    seed: int
+
+
+TASKS = {
+    "stock": Task(
+        gym_id="IsaacContrib-Humanoid-AMP-Dance-Direct",
+        rl_library="skrl",
+        algorithm="AMP",
+        iterations=400,
+        seed=42,
+    ),
+}
+DEFAULT_NUM_ENVS = 4096
+
+
+def run_train(*, task: str, num_envs: int, rebaseline: bool, clip: bool) -> int:
+    spec = TASKS[task]
+    pin, _, drift = check_stack_pin(gpu_required=True)
+    gpu = read_gpu()
+    if drift or gpu is None:
+        for line in drift:
+            print(f"StackPin drift: {line}")
+        return 1
+    environment = _sim_environment()
+    if environment is None or not _sync_sim_group():
+        return 1
+
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    run_dir = BUILD_DIR / "train" / task / stamp
+    run_dir.mkdir(parents=True)
+    print(f"training {spec.gym_id} with {num_envs} envs; log: {run_dir / 'train.log'}", flush=True)
+    with VramSampler() as vram:
+        started = time.perf_counter()
+        trained = _run_logged(
+            [
+                str(environment_script("isaaclab")),
+                "train",
+                *("--rl_library", spec.rl_library),
+                *("--task", spec.gym_id),
+                *("--algorithm", spec.algorithm),
+                *("--num_envs", str(num_envs)),
+                *("--max_iterations", str(spec.iterations)),
+                *("--seed", str(spec.seed)),
+            ],
+            cwd=run_dir,
+            environment=environment,
+            log=run_dir / "train.log",
+        )
+        total_wall_s = time.perf_counter() - started
+    if not trained:
+        return 1
+
+    checkpoint = _final_checkpoint(run_dir)
+    failures: list[str] = []
+    record = PerfRecord(
+        recorded_at=datetime.now(UTC),
+        task=task,
+        task_id=spec.gym_id,
+        num_envs=_trained_num_envs(checkpoint),
+        timesteps=_timesteps(checkpoint),
+        seed=spec.seed,
+        train_wall_s=_training_loop_seconds(run_dir / "train.log"),
+        total_wall_s=total_wall_s,
+        peak_vram_mib=vram.peak_mib,
+        pre_launch_vram_mib=vram.pre_launch_mib,
+        vram_samples=vram.samples,
+        gpu=gpu.name,
+        stack=pin,
+        git_commit=git_commit(),
+        baseline=False,
+        failures=(),
+    )
+    if record.num_envs != num_envs:
+        failures.append(f"asked for {num_envs} envs but the run trained {record.num_envs}")
+
+    baseline = None if rebaseline else find_baseline(load_history(PERF_HISTORY), record)
+    failures += judge(record, baseline)
+
+    export_dir = BUILD_DIR / "export" / task / stamp
+    exported = _export_policy(spec, checkpoint, export_dir, environment)
+    if exported is None:
+        failures.append("the policy export did not finish")
+    elif exported.max_abs_action_error > EXPORT_ACTION_TOLERANCE:
+        failures.append(
+            f"ExportedPolicy differs from the Policy by {exported.max_abs_action_error:.2e}, "
+            f"over the {EXPORT_ACTION_TOLERANCE:.0e} limit"
+        )
+
+    clip_path = None
+    if clip and exported is not None:
+        clip_steps = round(CLIP_SECONDS / exported.control_dt_s)
+        clip_path = _record_clip(spec, checkpoint, environment, clip_steps)
+    if clip and clip_path is None:
+        failures.append("no clip was recorded")
+
+    record = record.model_copy(
+        update={"baseline": baseline is None and not failures, "failures": tuple(failures)}
+    )
+    append_record(PERF_HISTORY, record)
+    _print_summary(task, spec, gpu, pin, record, baseline, exported, clip_path)
+    return 1 if failures else 0
+
+
+def _sim_environment() -> dict[str, str] | None:
+    """The environment for Isaac Sim processes, or None when the EULA has not been accepted."""
+    environment = dict(os.environ)
+    if DOTENV.exists():
+        for line in DOTENV.read_text(encoding="utf-8").splitlines():
+            key, separator, value = line.partition("=")
+            if separator and not key.lstrip().startswith("#"):
+                environment[key.strip()] = value.strip()
+    if environment.get("OMNI_KIT_ACCEPT_EULA", "").lower() not in ("yes", "y", "1"):
+        print(
+            "Isaac Sim needs the NVIDIA Omniverse License Agreement accepted before it runs.\n"
+            f"Read {EULA_URL}\n"
+            f"and, if you accept it, put OMNI_KIT_ACCEPT_EULA=YES in {DOTENV}"
+        )
+        return None
+    # Isaac Lab prints box-drawing characters; a redirected stdout on Windows is cp1252 otherwise.
+    environment["PYTHONUTF8"] = "1"
+    return environment
+
+
+def _sync_sim_group() -> bool:
+    """Install the Isaac Lab interpreter's packages, exactly as locked."""
+    uv = os.environ.get("UV") or shutil.which("uv")
+    if uv is None:
+        print("uv is not on PATH; cannot install the sim dependency group")
+        return False
+    synced = subprocess.run([uv, "sync", "--group", "sim", "--locked"], cwd=REPO_ROOT, check=False)
+    return synced.returncode == 0
+
+
+def _run_logged(command: list[str], *, cwd: Path, environment: dict[str, str], log: Path) -> bool:
+    """Run a command with its output in a log file. On failure, print the end of the log."""
+    with log.open("wb") as output:
+        finished = subprocess.run(
+            command, cwd=cwd, env=environment, stdout=output, stderr=subprocess.STDOUT, check=False
+        )
+    if finished.returncode != 0:
+        tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-30:]
+        print(f"{command[0]} exited with {finished.returncode}. End of {log}:")
+        print("\n".join(tail))
+    return finished.returncode == 0
+
+
+def _final_checkpoint(run_dir: Path) -> Path:
+    """The checkpoint Isaac Lab writes after the last training step, named agent_<timesteps>.pt."""
+    checkpoints = list(run_dir.glob("logs/*/*/*/checkpoints/agent_*.pt"))
+    if not checkpoints:
+        raise RuntimeError(f"training exited 0 but wrote no checkpoint under {run_dir}")
+    return max(checkpoints, key=_timesteps)
+
+
+def _timesteps(checkpoint: Path) -> int:
+    return int(checkpoint.stem.removeprefix("agent_"))
+
+
+def _trained_num_envs(checkpoint: Path) -> int:
+    """The env count Isaac Lab recorded for the run, in the config beside the checkpoints."""
+    env_yaml = checkpoint.parent.parent / "params" / "env.yaml"
+    match = re.search(r"^\s+num_envs: (\d+)$", env_yaml.read_text(encoding="utf-8"), re.MULTILINE)
+    if match is None:
+        raise RuntimeError(f"no num_envs in {env_yaml}")
+    return int(match.group(1))
+
+
+def _training_loop_seconds(log: Path) -> float:
+    match = re.search(
+        r"^Training time: ([0-9.]+) seconds", log.read_text(encoding="utf-8"), re.MULTILINE
+    )
+    if match is None:
+        raise RuntimeError(f"no 'Training time' line in {log}")
+    return float(match.group(1))
+
+
+def _export_policy(
+    spec: Task, checkpoint: Path, export_dir: Path, environment: dict[str, str]
+) -> ExportedPolicySpec | None:
+    export_dir.mkdir(parents=True)
+    exported = _run_logged(
+        [
+            sys.executable,
+            *("-m", "rig2sim.sim.export_policy"),
+            *("--task", spec.gym_id),
+            *("--algorithm", spec.algorithm),
+            *("--checkpoint", str(checkpoint)),
+            *("--out", str(export_dir)),
+        ],
+        cwd=export_dir,
+        environment=environment,
+        log=export_dir / "export.log",
+    )
+    spec_file = export_dir / "exported_policy.json"
+    if not exported or not spec_file.exists():
+        return None
+    return ExportedPolicySpec.model_validate_json(spec_file.read_text(encoding="utf-8"))
+
+
+def _record_clip(
+    spec: Task, checkpoint: Path, environment: dict[str, str], steps: int
+) -> Path | None:
+    """Play the Policy for `steps` env steps with Isaac Lab's own player; return its video.
+
+    One env only: the default camera looks at the world origin, which is where a single env sits.
+    """
+    run_dir = checkpoint.parent.parent
+    played = _run_logged(
+        [
+            str(environment_script("isaaclab")),
+            "play",
+            *("--rl_library", spec.rl_library),
+            *("--task", spec.gym_id),
+            *("--algorithm", spec.algorithm),
+            *("--checkpoint", str(checkpoint)),
+            *("--num_envs", "1"),
+            "--video",
+            *("--video_length", str(steps)),
+        ],
+        cwd=run_dir,
+        environment=environment,
+        log=run_dir / "play.log",
+    )
+    videos = sorted(run_dir.glob("videos/play/*.mp4"))
+    return videos[-1] if played and videos else None
+
+
+def _print_summary(
+    task: str,
+    spec: Task,
+    gpu: Gpu,
+    pin: StackPin,
+    record: PerfRecord,
+    baseline: PerfRecord | None,
+    exported: ExportedPolicySpec | None,
+    clip_path: Path | None,
+) -> None:
+    rows = [
+        ("GPU", f"{gpu.name}, {gpu.total_mib} MiB, driver {gpu.driver}"),
+        (
+            "StackPin",
+            f"Isaac Lab {pin.isaaclab.version} ({pin.isaaclab.commit[:7]}), "
+            f"Isaac Sim {pin.isaacsim.version}, Python {pin.python.version}, "
+            f"NVIDIA driver {pin.nvidia_driver.version}, Blender {pin.blender.version}",
+        ),
+        ("Task", f"{spec.gym_id}, {spec.rl_library} {spec.algorithm}, seed {record.seed}"),
+        (
+            "Run",
+            f"{record.num_envs} envs x {record.timesteps} steps = "
+            f"{record.num_envs * record.timesteps:,} env-steps",
+        ),
+        (
+            "Training loop",
+            f"{record.train_wall_s:.1f} s, {record.env_steps_per_s:,.0f} env-steps/s, "
+            f"{record.s_per_1000_steps:.2f} s per 1000 steps (measured)",
+        ),
+        ("Whole process", f"{record.total_wall_s:.1f} s, startup included (measured)"),
+        (
+            "Peak VRAM",
+            f"{record.peak_vram_mib} MiB whole device over {record.vram_samples} NVML samples "
+            f"(limit {MAX_PEAK_VRAM_MIB}); {record.pre_launch_vram_mib} MiB in use before launch",
+        ),
+    ]
+    if baseline is None:
+        rows.append(("Baseline", "none to compare with" if not record.baseline else "this run"))
+    else:
+        change = record.s_per_1000_steps / baseline.s_per_1000_steps - 1
+        rows.append(
+            (
+                "Baseline",
+                f"{baseline.s_per_1000_steps:.2f} s per 1000 steps from "
+                f"{baseline.recorded_at:%Y-%m-%d %H:%M}Z; this run {change:+.1%} "
+                f"(tolerance +{SPEED_TOLERANCE:.0%})",
+            )
+        )
+    if exported is not None:
+        rows.append(
+            (
+                "ExportedPolicy",
+                f"max action error {exported.max_abs_action_error:.2e} over "
+                f"{exported.parity_samples} recorded observations "
+                f"(limit {EXPORT_ACTION_TOLERANCE:.0e})",
+            )
+        )
+    if clip_path is not None:
+        rows.append(("Clip", str(clip_path)))
+    rows.append(("Record", f"appended to {PERF_HISTORY.relative_to(REPO_ROOT)}"))
+
+    print(f"\n== verify train --task {task} ==")
+    for label, value in rows:
+        print(f"{label:<15}{value}")
+    for failure in record.failures:
+        print(f"FAIL: {failure}")
+    print("FAIL" if record.failures else "PASS")

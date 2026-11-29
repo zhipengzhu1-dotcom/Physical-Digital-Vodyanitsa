@@ -56,6 +56,6 @@ Paths:
   - Quaternions are XYZW. Identity is `(0, 0, 0, 1)`.
   - `.data.*` returns a `ProxyArray`. Take `.torch` or `.warp` explicitly.
   - `--viz ...` replaces `--headless`.
-  - `write_*_to_sim_index` and `write_*_to_sim_mask` replace `write_*_to_sim`.
+  - 2.x `write_*_to_sim` methods and 2.x config class names: see `tests/invariants/test_isaaclab_api.py` and the ruff `banned-api` table in `pyproject.toml`.
 - Inside `core`: metres, kilograms, seconds, radians, Z-up, XYZW. Convert once, at the boundary, through the typed helpers in `core/units.py`.
 - Known boundary traps: Blender quaternions are WXYZ. UsdPhysics joint limits are in degrees. PMX is Y-up in non-metric units. The Isaac Lab MotionLoader `.npz` was documented as WXYZ in 2.x, so confirm it for 3.0 before writing a clip.

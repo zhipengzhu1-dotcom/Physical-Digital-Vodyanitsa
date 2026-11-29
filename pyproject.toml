@@ -1,0 +1,162 @@
+[project]
+name = "rig2sim"
+version = "0.1.0"
+description = "Vodyanitsa SourceAsset to a simulated PhysicsProxy, a trained Policy, and a Bake onto the VisualRig."
+requires-python = "==3.12.*"
+dependencies = [
+    "nvidia-ml-py>=13",
+    "pydantic>=2.11",
+]
+
+[project.scripts]
+verify = "rig2sim.verify.cli:main"
+
+[dependency-groups]
+dev = [
+    "hypothesis",
+    "import-linter",
+    "pyright",
+    "pytest",
+    "ruff",
+]
+# The Isaac Lab interpreter. `verify train` syncs it on demand; `verify fast` and CI never install it.
+# torch and torchvision repeat Isaac Lab's own pins so the CUDA 13.0 index below applies to them.
+sim = [
+    "isaaclab[isaacsim,skrl,video]",
+    "onnxruntime",
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.12,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv]
+default-groups = ["dev"]
+environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
+index-strategy = "unsafe-best-match"
+# Copied from tools/wheel_builder/uv-overrides.txt at the pinned Isaac Lab commit.
+# Isaac Sim 6.2 pins older versions of these; Isaac Lab tests against the versions below.
+override-dependencies = [
+    "numpy>=2",
+    "mujoco~=3.12.0",
+    "mujoco-warp~=3.12.0",
+    "newton[sim]==1.6.1",
+    "newton-usd-schemas>=0.5.0",
+    "usd-exchange==3.0.1",
+    "usd-optimize~=1.3.1",
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+    "fsspec>=2026.6.0",
+    "packaging>=20,<27",
+    "urllib3>=2.8.0",
+]
+
+[[tool.uv.index]]
+name = "nvidia"
+url = "https://pypi.nvidia.com"
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+# The StackPin for Isaac Lab. stack.toml holds the same commit and `verify fast` fails when they differ.
+isaaclab = { git = "https://github.com/isaac-sim/IsaacLab.git", rev = "39394453ceaac256349ad822e675a93485373667", subdirectory = "tools/wheel_builder" }
+torch = { index = "pytorch-cu130" }
+torchvision = { index = "pytorch-cu130" }
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["B", "C4", "E", "F", "I", "N", "PT", "PTH", "RUF", "SIM", "TID", "UP", "W"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+# C3: Isaac Lab 3.0 API only. Each entry is a 2.x name that the migration guide at the pinned
+# commit (docs/source/isaaclab/migrating.rst) replaces. tests/invariants/test_isaaclab_api.py
+# covers the 2.x method names, which ruff cannot match.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"isaaclab.sim.RigidBodyPropertiesCfg".msg = "2.x name. Use isaaclab.sim.schemas.RigidBodyBaseCfg with isaaclab_physx.sim.schemas.PhysxRigidBodyPropertiesCfg."
+"isaaclab.sim.JointDrivePropertiesCfg".msg = "2.x name. Use isaaclab.sim.schemas.JointDriveBaseCfg with isaaclab_physx.sim.schemas.PhysxJointDrivePropertiesCfg."
+"isaaclab.sim.CollisionPropertiesCfg".msg = "2.x name. Use isaaclab.sim.schemas.CollisionBaseCfg with isaaclab_physx.sim.schemas.PhysxCollisionPropertiesCfg."
+"isaaclab.sim.ArticulationRootPropertiesCfg".msg = "2.x name. Use isaaclab.sim.schemas.ArticulationRootBaseCfg with isaaclab_physx.sim.schemas.PhysxArticulationRootPropertiesCfg."
+"isaaclab.sim.RigidBodyMaterialCfg".msg = "2.x name. Use isaaclab.sim.spawners.materials.RigidBodyMaterialBaseCfg with isaaclab_physx.sim.spawners.materials.PhysxRigidBodyMaterialCfg."
+"omni.physics.tensors.impl".msg = "Removed. The PhysX tensor types live in omni.physics.tensors.api."
+
+# Strict where the code is plain Python. sim and blender import packages that exist only inside
+# their own interpreters, so the fast tier does not type-check them.
+[tool.pyright]
+include = ["src/rig2sim/core", "src/rig2sim/verify", "tests"]
+typeCheckingMode = "strict"
+pythonVersion = "3.12"
+
+# INV-03 and C4: three interpreters that talk only through files.
+[tool.importlinter]
+root_package = "rig2sim"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "core imports neither bpy nor isaaclab, nor any other rig2sim package"
+type = "forbidden"
+source_modules = ["rig2sim.core"]
+forbidden_modules = [
+    "rig2sim.blender",
+    "rig2sim.sim",
+    "rig2sim.verify",
+    "bpy",
+    "carb",
+    "isaaclab",
+    "isaaclab_assets",
+    "isaaclab_physx",
+    "isaaclab_rl",
+    "isaaclab_tasks",
+    "isaacsim",
+    "omni",
+    "pxr",
+]
+
+[[tool.importlinter.contracts]]
+name = "blender and sim never import each other"
+type = "independence"
+modules = ["rig2sim.blender", "rig2sim.sim"]
+
+[[tool.importlinter.contracts]]
+name = "blender never imports Isaac Lab"
+type = "forbidden"
+source_modules = ["rig2sim.blender"]
+forbidden_modules = ["rig2sim.verify", "carb", "isaaclab", "isaaclab_assets", "isaaclab_physx", "isaaclab_rl", "isaaclab_tasks", "isaacsim", "omni"]
+
+[[tool.importlinter.contracts]]
+name = "sim never imports bpy"
+type = "forbidden"
+source_modules = ["rig2sim.sim"]
+forbidden_modules = ["rig2sim.verify", "bpy"]
+
+[[tool.importlinter.contracts]]
+name = "verify reaches Blender and Isaac Lab only through processes and files"
+type = "forbidden"
+source_modules = ["rig2sim.verify"]
+forbidden_modules = [
+    "rig2sim.blender",
+    "rig2sim.sim",
+    "bpy",
+    "carb",
+    "isaaclab",
+    "isaaclab_assets",
+    "isaaclab_physx",
+    "isaaclab_rl",
+    "isaaclab_tasks",
+    "isaacsim",
+    "omni",
+    "pxr",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --strict-config"

@@ -1,0 +1,22 @@
+# StackPin: the exact stack this repo runs on. `uv run verify fast` fails when any pin drifts.
+
+# Head of release/3.0.0 on 2026-11-28, nine commits after the GA tag v3.0.0 (e3f7d9f, 2026-10-19).
+# pyproject.toml [tool.uv.sources] and uv.lock must carry the same commit.
+[isaaclab]
+version = "3.0.0"
+commit = "39394453ceaac256349ad822e675a93485373667"
+
+# The version Isaac Lab 3.0.0 itself pins (its pyproject.toml, [tool.isaaclab.versions]).
+[isaacsim]
+version = "6.2.0.0"
+
+[python]
+version = "3.12.14"
+
+# The driver installed on the RTX 5090 this repo was measured on. The Isaac Sim 6.2 requirements
+# page lists 595.97 as its tested Windows driver; 610.88 is newer than that.
+[nvidia_driver]
+version = "610.88"
+
+[blender]
+version = "5.2.3"

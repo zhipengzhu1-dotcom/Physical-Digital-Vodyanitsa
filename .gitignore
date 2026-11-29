@@ -1,0 +1,21 @@
+# Generated output, reproducible from SourceAssets plus this repo (INV-02).
+/build/
+
+# Third-party asset data never enters git (C2). The manifest is the only tracked file.
+/assets/*
+!/assets/MANIFEST.sha256
+
+# Renders derived from third-party assets (C2).
+/renders/
+
+# Local acceptance of the NVIDIA Omniverse EULA. Each person accepts it themselves.
+/.env
+
+# Python and tool caches.
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.import_linter_cache/
+.hypothesis/
