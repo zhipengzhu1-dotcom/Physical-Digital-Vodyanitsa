@@ -2591,6 +2591,9 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+blender = [
+    { name = "pydantic" },
+]
 dev = [
     { name = "hypothesis" },
     { name = "import-linter" },
@@ -2613,6 +2616,7 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
+blender = [{ name = "pydantic", specifier = ">=2.11" }]
 dev = [
     { name = "hypothesis" },
     { name = "import-linter" },

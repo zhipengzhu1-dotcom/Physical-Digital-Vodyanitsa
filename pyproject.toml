@@ -20,6 +20,11 @@ dev = [
     "pytest",
     "ruff",
 ]
+# What Blender's own Python needs to import `rig2sim.core`. `verify fast` installs it, exactly as
+# locked, into build/blender-site/ when it runs the intake. Nothing is installed into Blender.
+blender = [
+    "pydantic>=2.11",
+]
 # The Isaac Lab interpreter. `verify train` syncs it on demand; `verify fast` and CI never install it.
 # torch and torchvision repeat Isaac Lab's own pins so the CUDA 13.0 index below applies to them.
 sim = [

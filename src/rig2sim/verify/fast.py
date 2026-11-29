@@ -1,10 +1,12 @@
-"""`verify fast`: lint, types, import contracts, tests and the StackPin check. No GPU."""
+"""`verify fast`: lint, types, import contracts, tests, the StackPin, the SourceAsset manifest
+and the intake. No GPU."""
 
 import subprocess
 import time
 from collections.abc import Callable
 
 from rig2sim.verify.host import check_stack_pin
+from rig2sim.verify.intake import intake_holds, source_assets_match_manifest
 from rig2sim.verify.repo import REPO_ROOT, environment_script
 
 LINTED = ("src", "tests")
@@ -20,6 +22,8 @@ def run_fast() -> int:
         ("import-linter", _tool("lint-imports")),
         ("pytest", _tool("pytest")),
         ("StackPin", _stack_pin_holds),
+        ("SourceAsset manifest", source_assets_match_manifest),
+        ("intake", intake_holds),
     ]
     results: list[tuple[str, bool, float]] = []
     for name, check in checks:
@@ -29,7 +33,7 @@ def run_fast() -> int:
 
     print("\n== verify fast ==")
     for name, passed, seconds in results:
-        print(f"{'PASS' if passed else 'FAIL'}  {name:<14} {seconds:5.1f} s")
+        print(f"{'PASS' if passed else 'FAIL'}  {name:<20} {seconds:5.1f} s")
     print(f"total {sum(seconds for _, _, seconds in results):.1f} s")
     return 0 if all(passed for _, passed, _ in results) else 1
 

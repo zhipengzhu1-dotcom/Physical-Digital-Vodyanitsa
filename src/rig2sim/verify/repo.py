@@ -9,6 +9,11 @@ STACK_TOML = REPO_ROOT / "stack.toml"
 PERF_HISTORY = REPO_ROOT / "perf" / "history.jsonl"
 BUILD_DIR = REPO_ROOT / "build"
 DOTENV = REPO_ROOT / ".env"
+ASSETS_DIR = REPO_ROOT / "assets"
+MANIFEST = ASSETS_DIR / "MANIFEST.sha256"
+SOURCE_ASSETS_DIR = ASSETS_DIR / "source"
+VISUAL_RIG_SOURCE = SOURCE_ASSETS_DIR / "vodyanitsa" / "沃雅妮莎.pmx"
+"""The SourceAsset file that holds the VisualRig: the form of Vodyanitsa that has legs."""
 
 
 def environment_script(name: str) -> Path:

@@ -1,6 +1,8 @@
 """Entry point of `uv run verify`. AGENTS.md section 5 lists the tiers."""
 
 import argparse
+import io
+import os
 import sys
 
 from rig2sim.verify.fast import run_fast
@@ -13,12 +15,23 @@ def _reason(text: str) -> str:
     return text.strip()
 
 
+def _print_utf8() -> None:
+    """SourceAsset and bone names are not ASCII. A redirected Windows stream would otherwise
+    use the ANSI code page and fail on them, here and in the tools `verify` starts."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
+    os.environ["PYTHONUTF8"] = "1"
+
+
 def main() -> None:
+    _print_utf8()
     parser = argparse.ArgumentParser(prog="verify", description="Run one verification tier.")
     tiers = parser.add_subparsers(dest="tier", required=True)
 
     tiers.add_parser(
-        "fast", help="Lint, types, import contracts, tests and the StackPin check. No GPU."
+        "fast",
+        help="Lint, types, import contracts, tests, StackPin, SourceAsset manifest and intake.",
     )
 
     train = tiers.add_parser(

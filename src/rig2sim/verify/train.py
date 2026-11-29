@@ -2,7 +2,6 @@
 
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -33,6 +32,7 @@ from rig2sim.core.thresholds import (
 )
 from rig2sim.verify.host import check_stack_pin, git_commit
 from rig2sim.verify.nvml import Gpu, VramSampler, read_gpu, read_gpu_load
+from rig2sim.verify.process import run_logged, uv_executable
 from rig2sim.verify.repo import BUILD_DIR, DOTENV, PERF_HISTORY, REPO_ROOT, environment_script
 
 EULA_URL = "https://docs.omniverse.nvidia.com/platform/latest/common/NVIDIA_Omniverse_License_Agreement.html"
@@ -80,7 +80,7 @@ def run_train(*, task: str, num_envs: int, rebaseline_reason: str | None, clip: 
     print(f"training {spec.gym_id} with {num_envs} envs; log: {run_dir / 'train.log'}", flush=True)
     with VramSampler() as vram:
         started = time.perf_counter()
-        trained = _run_logged(
+        trained = run_logged(
             [
                 str(environment_script("isaaclab")),
                 "train",
@@ -174,25 +174,12 @@ def _sim_environment() -> dict[str, str] | None:
 
 def _sync_sim_group() -> bool:
     """Install the Isaac Lab interpreter's packages, exactly as locked."""
-    uv = os.environ.get("UV") or shutil.which("uv")
+    uv = uv_executable()
     if uv is None:
         print("uv is not on PATH; cannot install the sim dependency group")
         return False
     synced = subprocess.run([uv, "sync", "--group", "sim", "--locked"], cwd=REPO_ROOT, check=False)
     return synced.returncode == 0
-
-
-def _run_logged(command: list[str], *, cwd: Path, environment: dict[str, str], log: Path) -> bool:
-    """Run a command with its output in a log file. On failure, print the end of the log."""
-    with log.open("wb") as output:
-        finished = subprocess.run(
-            command, cwd=cwd, env=environment, stdout=output, stderr=subprocess.STDOUT, check=False
-        )
-    if finished.returncode != 0:
-        tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-30:]
-        print(f"{command[0]} exited with {finished.returncode}. End of {log}:")
-        print("\n".join(tail))
-    return finished.returncode == 0
 
 
 def _final_checkpoint(run_dir: Path) -> Path:
@@ -229,7 +216,7 @@ def _export_policy(
     spec: Task, checkpoint: Path, export_dir: Path, environment: dict[str, str]
 ) -> ExportedPolicySpec | None:
     export_dir.mkdir(parents=True)
-    exported = _run_logged(
+    exported = run_logged(
         [
             sys.executable,
             *("-m", "rig2sim.sim.export_policy"),
@@ -256,7 +243,7 @@ def _record_clip(
     One env only: the default camera looks at the world origin, which is where a single env sits.
     """
     run_dir = checkpoint.parent.parent
-    played = _run_logged(
+    played = run_logged(
         [
             str(environment_script("isaaclab")),
             "play",
@@ -279,7 +266,7 @@ def _record_clip(
 def _measure_clip_framing(clip_path: Path, environment: dict[str, str]) -> ClipFraming | None:
     """Decode the clip with the Isaac Lab interpreter's packages and measure its framing."""
     framing_file = clip_path.with_suffix(".framing.json")
-    measured = _run_logged(
+    measured = run_logged(
         [
             sys.executable,
             *("-m", "rig2sim.sim.clip_framing"),

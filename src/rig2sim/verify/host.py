@@ -82,7 +82,7 @@ def _isaacsim_declared_by_isaaclab() -> str | None:
 
 
 def _blender_version(pinned: str) -> str | None:
-    executable = _blender_executable(pinned)
+    executable = blender_executable(pinned)
     if executable is None:
         return None
     output = subprocess.run(
@@ -94,7 +94,7 @@ def _blender_version(pinned: str) -> str | None:
     return match.group(1)
 
 
-def _blender_executable(pinned: str) -> Path | None:
+def blender_executable(pinned: str) -> Path | None:
     """Blender on PATH, else the default Windows install folder of the pinned release series."""
     on_path = shutil.which("blender")
     if on_path is not None:
