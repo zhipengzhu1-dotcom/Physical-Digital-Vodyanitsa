@@ -26,6 +26,8 @@ from rig2sim.core.thresholds import (
     QUIET_MAX_VRAM_IN_USE_MIB,
     SPEED_TOLERANCE,
 )
+from rig2sim.verify.cpu import CpuTimes, cpu_utilisation
+from rig2sim.verify.repo import PERF_HISTORY
 
 PIN = RecordedStack.model_validate(
     {
@@ -223,3 +225,15 @@ def test_run_fails_on_speed_exactly_when_it_exceeds_the_tolerance(slowdown: floa
 def test_run_no_slower_than_baseline_never_fails_on_speed(speedup: float) -> None:
     baseline = record(train_wall_s=100.0).s_per_1000_steps
     assert judge(record(train_wall_s=100.0 * speedup), baseline) == []
+
+
+def test_records_from_before_cpu_load_and_power_plan_still_load() -> None:
+    first = PERF_HISTORY.read_text(encoding="utf-8").splitlines()[0]
+    record = PerfRecord.model_validate_json(first)
+    assert record.pre_launch_cpu_utilisation is None
+    assert record.power_plan is None
+
+
+def test_cpu_utilisation_is_busy_time_over_all_time_between_readings() -> None:
+    assert cpu_utilisation(CpuTimes(idle=100, total=1000), CpuTimes(idle=400, total=2000)) == 70
+    assert cpu_utilisation(None, CpuTimes(idle=0, total=1)) is None

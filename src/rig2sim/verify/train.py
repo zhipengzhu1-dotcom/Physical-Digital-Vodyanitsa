@@ -28,6 +28,7 @@ from rig2sim.core.thresholds import (
     QUIET_MAX_VRAM_IN_USE_MIB,
     SPEED_TOLERANCE,
 )
+from rig2sim.verify.cpu import cpu_utilisation, read_cpu_times, read_power_plan
 from rig2sim.verify.host import check_stack_pin, git_commit
 from rig2sim.verify.nvml import Gpu, VramSampler, read_gpu, read_gpu_load
 from rig2sim.verify.process import run_logged
@@ -55,7 +56,10 @@ def run_train(*, task: str, num_envs: int, rebaseline_reason: str | None, clip: 
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_dir = BUILD_DIR / "train" / task / stamp
     run_dir.mkdir(parents=True)
+    cpu_before = read_cpu_times()
     load = read_gpu_load()
+    cpu_load = cpu_utilisation(cpu_before, read_cpu_times())
+    power_plan = read_power_plan()
     noise = find_noise(load.utilisation_percent, load.vram_in_use_mib)
     print(f"training {spec.gym_id} with {num_envs} envs; log: {run_dir / 'train.log'}", flush=True)
     with VramSampler() as vram:
@@ -93,6 +97,8 @@ def run_train(*, task: str, num_envs: int, rebaseline_reason: str | None, clip: 
         peak_vram_mib=vram.peak_mib,
         pre_launch_vram_mib=load.vram_in_use_mib,
         pre_launch_gpu_utilisation=load.utilisation_percent,
+        pre_launch_cpu_utilisation=cpu_load,
+        power_plan=power_plan,
         vram_samples=vram.samples,
         gpu=gpu.name,
         stack=RecordedStack.of(pin),
@@ -300,7 +306,13 @@ def _print_summary(
             f"GPU utilisation {record.pre_launch_gpu_utilisation:.0f}% "
             f"(quiet up to {QUIET_MAX_GPU_UTILISATION:.0f}%), "
             f"{record.pre_launch_vram_mib} MiB in use (quiet up to {QUIET_MAX_VRAM_IN_USE_MIB}): "
-            f"{'noisy' if record.noise else 'quiet'}",
+            f"{'noisy' if record.noise else 'quiet'}; CPU utilisation "
+            + (
+                "unknown"
+                if record.pre_launch_cpu_utilisation is None
+                else f"{record.pre_launch_cpu_utilisation:.0f}%"
+            )
+            + f", power plan {record.power_plan or 'unknown'}",
         ),
     ]
     rows.append(("Baseline", _baseline_summary(record, baseline)))

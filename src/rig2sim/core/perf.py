@@ -70,6 +70,12 @@ class PerfRecord(Frozen):
     """Whole-device memory use just before launch: what other programs already held."""
     pre_launch_gpu_utilisation: Annotated[float, Field(ge=0, le=100)]
     """Mean GPU utilisation in percent over the seconds before launch."""
+    pre_launch_cpu_utilisation: Annotated[float, Field(ge=0, le=100)] | None = None
+    """Mean CPU utilisation in percent over all cores, over the same seconds. None in records
+    from before it was recorded."""
+    power_plan: str | None = None
+    """The active Windows power plan at launch, `name (GUID)`. None in records from before it
+    was recorded."""
     vram_samples: PositiveInt
     gpu: str
     stack: RecordedStack
