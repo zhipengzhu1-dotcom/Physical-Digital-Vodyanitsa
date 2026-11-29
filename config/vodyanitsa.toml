@@ -53,6 +53,10 @@ total_mass_kg = 35.73
 leg_length_m = 0.8314    # hip to knee to ankle
 arm_length_m = 0.5337    # shoulder to elbow to hand
 trunk_length_m = 0.4601  # hip midpoint to neck
+# The foot's box Collider in the foot Link frame, as Isaac Lab loads it. Its sole is 5 cm below
+# the ankle. M3 finds where the stock dance clip's soles are with it.
+foot_center_m = [0.045, 0.0, -0.0225]
+foot_half_extents_m = [0.0885, 0.045, 0.0275]
 
 # Starting values copied from the stock humanoid's joints, per CanonicalJoint, in the units of
 # its USD (degrees, N m/deg, N m s/deg, kg m^2). Spherical joints list x, y, z. The stock knee

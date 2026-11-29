@@ -13,6 +13,7 @@ from pathlib import Path
 
 from rig2sim.core.comparison import proportions, render_comparison
 from rig2sim.core.description import ArticulationDescription, round_trip_differences
+from rig2sim.core.kinematics_check import KinematicsResult, judge_kinematics
 from rig2sim.core.smoke import (
     MEASURED_PHASES,
     PHASES,
@@ -64,6 +65,11 @@ def run_sim(*, seed: int) -> int:
             return 1
         descriptions[name] = ArticulationDescription.model_validate_json(_read(out))
     differences = round_trip_differences(spec, descriptions["proxy"])
+    kinematics_file = run_dir / "fk.json"
+    if not run("rig2sim.sim.fk_check", "fk", *files, "--out", str(kinematics_file)):
+        return 1
+    kinematics = KinematicsResult.model_validate_json(_read(kinematics_file))
+    kinematics_failures = judge_kinematics(kinematics)
     results: list[SmokePhaseResult] = []
     for phase in PHASES + MEASURED_PHASES:
         out = run_dir / f"{phase}.json"
@@ -89,6 +95,14 @@ def run_sim(*, seed: int) -> int:
         f"- USD round trip into Isaac Lab: {len(differences)} differences"
         + "".join(f"\n  - {difference}" for difference in differences),
         "",
+        "## Forward kinematics against PhysX",
+        "",
+        f"- {kinematics.envs} random poses, 3-DOF joints turned up to "
+        f"{math.degrees(kinematics.largest_joint_turn_rad):.0f} deg: core places every Link within "
+        f"{kinematics.max_position_error_m * 1000:.3f} mm and "
+        f"{math.degrees(kinematics.max_angle_error_rad):.3f} deg of PhysX: "
+        f"{'; '.join(kinematics_failures) or 'pass'}",
+        "",
         "## SmokeTest",
         "",
         "| Phase | Blowup | Link speed max | Joint drift max | Limit overshoot max | "
@@ -111,7 +125,7 @@ def run_sim(*, seed: int) -> int:
     report.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
     print(f"\nReport {report.relative_to(REPO_ROOT).as_posix()}")
-    passed = not differences and not any(failures.values())
+    passed = not differences and not kinematics_failures and not any(failures.values())
     print("PASS" if passed else "FAIL")
     return 0 if passed else 1
 

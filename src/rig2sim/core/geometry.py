@@ -230,8 +230,11 @@ def between(a: Vector, b: Vector) -> Quaternion:
 
 
 def rotation_angle(a: Quaternion, b: Quaternion) -> float:
-    """The angle of the turn from rotation `a` to rotation `b`."""
-    return 2 * math.acos(min(1.0, abs(sum(x * y for x, y in zip(a, b, strict=True)))))
+    """The angle of the turn from rotation `a` to rotation `b`. From the turn's sine and cosine,
+    which keeps small angles exact; the arccosine of a dot product near 1 turns float32
+    rounding into hundredths of a degree."""
+    x, y, z, w = quat_multiply(conjugate(a), b)
+    return 2 * math.atan2(math.sqrt(x * x + y * y + z * z), abs(w))
 
 
 def transform(pose: Pose, point: Vector) -> Vector:

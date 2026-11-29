@@ -101,6 +101,24 @@ envs, so these leave it more room than the stock's own 64-env peaks would.
 Evidence: build/checks/B/limits/driven-*.json. The PhysicsProxy at 4096 envs reaches 89 to 98 m/s
 and 413 to 538 mm (proxy-*.json)."""
 
+FK_MAX_POSITION_ERROR_M: Final = 1e-4
+FK_MAX_ANGLE_ERROR_RAD: Final = math.radians(0.01)
+"""M3: how far core forward kinematics may place a Link from where PhysX does, on random poses.
+Measured on the PhysicsProxy, 256 poses with 3-DOF joints turned up to 261 deg: 3.9e-6 m and
+1.6e-6 rad, the float32 PhysX holds poses in. These limits leave about 25 and 100 times that."""
+
+MOTION_LIMIT_TOLERANCE_RAD: Final = 1e-6
+"""M3: a ReferenceMotion value may pass a joint limit by this much, the float32 rounding of a
+value clamped to the limit."""
+MOTION_VELOCITY_TOLERANCE: Final = 1e-3
+"""M3: rad/s or m/s a stored velocity may differ from the finite differences of the stored
+positions. The file holds float32; a velocity in degrees, or one frame off, differs by more than
+0.1 here."""
+MOTION_DIRECTION_TOLERANCE_RAD: Final = math.radians(0.5)
+"""M3: how far a limb segment of the ReferenceMotion may point from the stock clip's segment in
+the same frame. The two share DOF values and zero pose, so they agree to the stock clip's own
+consistency: its body rotations match its DOF values within 0.05 deg."""
+
 PENETRATION_BASE_M: Final = 0.01
 PENETRATION_SPEED_FACTOR: Final = 0.26
 """Penetration rule of the SmokeTest Drop, user decision 1: a contact's depth is at most

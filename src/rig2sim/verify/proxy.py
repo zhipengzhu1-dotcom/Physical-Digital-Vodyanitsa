@@ -16,6 +16,21 @@ SPEC_FILE = PROXY_DIR / "spec.json"
 INTAKE_FILES = ("skeleton.json", "bone_map.json", "vertices.json")
 
 
+def built_spec() -> PhysicsProxySpec | None:
+    """The PhysicsProxySpec this host's intake and config give, built quietly, or None."""
+    if not all((INTAKE_DIR / name).exists() for name in INTAKE_FILES):
+        return None
+    try:
+        return build_proxy(
+            VisualSkeleton.model_validate_json(_read("skeleton.json")),
+            BoneMap.model_validate_json(_read("bone_map.json")),
+            DominantVertices.model_validate_json(_read("vertices.json")),
+            load_config(CONFIG).proxy,
+        )[0]
+    except ValueError:
+        return None
+
+
 def build_spec() -> PhysicsProxySpec | None:
     """Build, check and write the PhysicsProxySpec. None when it cannot be built here: no
     intake on this host, or a spec that fails a check, which this prints."""

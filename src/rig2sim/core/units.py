@@ -33,6 +33,25 @@ def quaternion_from_blender(wxyz: Sequence[float]) -> QuaternionXYZW:
     return QuaternionXYZW((x, y, z, w))
 
 
+def quaternion_from_motion_loader(wxyz: Sequence[float]) -> QuaternionXYZW:
+    """A body rotation in an Isaac Lab MotionLoader .npz, which is scalar first. Confirmed for
+    Isaac Lab 3.0 on the stock dance clip: forward kinematics of its DOF values matches its body
+    rotations within 0.05 deg read scalar first, and not at all read scalar last."""
+    w, x, y, z = wxyz
+    return QuaternionXYZW((x, y, z, w))
+
+
+def motion_loader_from_quaternion(xyzw: Sequence[float]) -> tuple[float, float, float, float]:
+    x, y, z, w = xyzw
+    return (w, x, y, z)
+
+
+def blender_from_quaternion(xyzw: Sequence[float]) -> tuple[float, float, float, float]:
+    """A rotation for Blender, which takes quaternions scalar first."""
+    x, y, z, w = xyzw
+    return (w, x, y, z)
+
+
 def radians_from_usd(degrees: float) -> float:
     """A UsdPhysics angle, such as a joint limit, which is in degrees."""
     return math.radians(degrees)

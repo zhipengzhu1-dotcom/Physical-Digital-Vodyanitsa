@@ -13,8 +13,8 @@
 | `PhysicsProxy` | The rigid-body articulation Isaac Lab simulates in place of the `VisualRig`: `Link`s, joints, `Collider`s, actuators. | `core/proxy_spec.py: PhysicsProxySpec`, generated files in `build/proxy/` | robot, ragdoll, skeleton, the URDF, the USD |
 | `Link` | One rigid body of the `PhysicsProxy`, with mass and inertia. | `PhysicsProxySpec.links` | bone, body part |
 | `Collider` | A primitive collision shape (capsule, box, sphere) on a `Link`. | `PhysicsProxySpec.links[].colliders` | hitbox, collision mesh, convex hull |
-| `ReferenceMotion` | A motion clip already retargeted to one `PhysicsProxy`, in Isaac Lab MotionLoader `.npz` form. | `core/motion.py: ReferenceMotion`, `build/motion/` | mocap, animation, VMD, dance file |
-| `Retarget` | Source motion to `ReferenceMotion`. That direction only. | `blender/retarget.py` | convert, transfer |
+| `ReferenceMotion` | A motion clip already retargeted to one `PhysicsProxy`, in Isaac Lab MotionLoader `.npz` form, with the `PhysicsProxySpec` hash in it. | `core/motion.py: Clip, ReferenceMotionRecord`, `build/motion/dance.npz` | mocap, animation, VMD, dance file |
+| `Retarget` | Source motion to `ReferenceMotion`. That direction only. | `core/retarget.py` for the stock dance clip, which needs no Blender | convert, transfer |
 | `SmokeTest` | The check of a `PhysicsProxy` in three judged phases, `ZeroGHold`, `Drop` and `RandomAction`, and `LimpDrop`, which is measured and never judged. | `core/smoke.py`, `sim/smoke.py`, limits in `core/thresholds.py` | sanity check, zero-force test, 空跑 |
 | `Blowup` | Any non-finite state, or a `Link` speed above the configured limit. | `core/thresholds.py` | 爆物理, explosion, instability |
 | `Penetration` | Overlap between two `Collider`s, or a `Collider` and the ground, deeper than the configured tolerance. Measured on the `PhysicsProxy`. In the `SmokeTest` `Drop` the tolerance grows with approach speed. | `core/thresholds.py` | 穿模, clipping |

@@ -49,6 +49,9 @@ class StockHumanoid(Frozen):
     leg_length_m: PositiveFloat
     arm_length_m: PositiveFloat
     trunk_length_m: PositiveFloat
+    foot_center_m: tuple[float, float, float]
+    foot_half_extents_m: tuple[PositiveFloat, PositiveFloat, PositiveFloat]
+    """The stock foot's box Collider in the foot Link frame, for where its sole is."""
 
 
 class HandBones(Frozen):

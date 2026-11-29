@@ -349,8 +349,9 @@ def _zero_pose(spec: PhysicsProxySpec) -> Check:
 
 def joint_rotation(joint: Joint, positions: Mapping[str, float]) -> g.Quaternion:
     """The child Link frame in the parent's, about the anchor. PhysX reads a 3-DOF joint's
-    positions as one rotation vector in the parent frame, not as three turns in sequence:
-    measured on the stock humanoid at 256 random poses, 0.08 deg apart at worst."""
+    positions as one rotation vector in the parent frame, not as three turns in sequence. At 256
+    random poses each of the six orders of turns misses PhysX by 20 to 180 deg on the stock
+    humanoid; this places the PhysicsProxy's Links within 1.6e-6 rad of PhysX (sim/fk_check.py)."""
     if joint.kind == "fixed":
         return g.IDENTITY
     vector = g.ORIGIN

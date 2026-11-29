@@ -27,8 +27,8 @@ Run the cheapest tier that covers the change. Run every tier before calling a mi
 
 | Command | Covers | GPU | Budget |
 | :--- | :--- | :--- | :--- |
-| `uv run verify fast` | ruff, pyright, import-linter, unit + property + invariant tests, `StackPin` check, `SourceAsset` manifest, intake of the `VisualRig` built and validated, static `PhysicsProxySpec` validation (from M2) | no | under 60 s |
-| `uv run verify sim` | the `PhysicsProxy` USD round trip into Isaac Lab, `SmokeTest`, comparison with the stock humanoid | yes | minutes |
+| `uv run verify fast` | ruff, pyright, import-linter, unit + property + invariant tests, `StackPin` check, `SourceAsset` manifest, intake of the `VisualRig` built and validated, static `PhysicsProxySpec` validation (from M2), the `ReferenceMotion` retargeted and validated with its replay clip rendered (from M3) | no | under 60 s |
+| `uv run verify sim` | the `PhysicsProxy` USD round trip into Isaac Lab, forward kinematics in `core` against PhysX, `SmokeTest`, comparison with the stock humanoid | yes | minutes |
 | `uv run verify train` | fixed-seed short training run, peak VRAM and speed recorded against the baseline | yes | about 10 min |
 | `uv run verify all` | everything above, then `Rollout`, `Bake`, the 10 s render and the report | yes | long |
 
@@ -60,4 +60,4 @@ Paths:
   - 2.x `write_*_to_sim` methods and 2.x config class names: see `tests/invariants/test_isaaclab_api.py` and the ruff `banned-api` table in `pyproject.toml`.
 - Inside `core`: metres, kilograms, seconds, radians, Z-up, XYZW. Conversion happens only in `core/units.py`: see its types and `tests/invariants/test_units_boundary.py`.
 - UsdPhysics angles and angular drive gains are per degree: `core/units.py` converts them.
-- Boundary trap with no helper yet: the Isaac Lab MotionLoader `.npz` was documented as WXYZ in 2.x, so confirm it for 3.0 before writing a clip.
+- The Isaac Lab MotionLoader `.npz` holds rotations WXYZ in 3.0 as well: `core/units.py: quaternion_from_motion_loader`.
