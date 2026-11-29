@@ -4,11 +4,12 @@ Runs with the Isaac Lab interpreter's packages, for pxr. It does not start the s
 
     python -m rig2sim.sim.proxy_usd --spec build/proxy/spec.json --out build/proxy/proxy.usda
 
-The layout follows the stock humanoid's USD: the articulation root on the top prim, one prim per
-Link with its Collider below it, and the joints under `joints`. Spherical joints are D6 joints
-with three rotational DOFs named through `mjcf:rot<axis>:name`, as the stock humanoid names
-them. Revolute drives use the `angular` instance, which PhysX reads; the stock humanoid's `X`
-instance is ignored.
+The layout follows the stock humanoid's USD: one prim per Link with its Collider below it, and
+the joints under `joints`. The articulation root sits on the spec's articulation root Link, so
+PhysX simulates that Link as the floating base. On the stock humanoid PhysX picks the torso.
+Spherical joints are D6 joints with three rotational DOFs named through `mjcf:rot<axis>:name`,
+as the stock humanoid names them. Revolute drives use the `angular` instance, which PhysX
+reads. PhysX ignores the stock humanoid's `X` instance.
 """
 
 import argparse
@@ -31,8 +32,12 @@ def write_usd(spec: PhysicsProxySpec, out: Path) -> None:
     stage = Usd.Stage.CreateNew(str(out))
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
     UsdGeom.SetStageMetersPerUnit(stage, 1.0)
-    root = UsdGeom.Xform.Define(stage, f"/{ROOT}").GetPrim()
-    stage.SetDefaultPrim(root)
+    top = UsdGeom.Xform.Define(stage, f"/{ROOT}").GetPrim()
+    stage.SetDefaultPrim(top)
+    top.SetCustomDataByKey("rig2sim:spec_hash", spec.spec_hash())
+    for link in spec.links:
+        _write_link(stage, link, spec.contact_offset_m)
+    root = stage.GetPrimAtPath(f"/{ROOT}/{spec.articulation_root}")
     UsdPhysics.ArticulationRootAPI.Apply(root)
     root.AddAppliedSchema("PhysxArticulationAPI")
     root.CreateAttribute("physxArticulation:enabledSelfCollisions", Sdf.ValueTypeNames.Bool).Set(
@@ -41,9 +46,6 @@ def write_usd(spec: PhysicsProxySpec, out: Path) -> None:
     root.CreateAttribute(
         "physxArticulation:solverPositionIterationCount", Sdf.ValueTypeNames.Int
     ).Set(spec.solver_position_iterations)
-    root.SetCustomDataByKey("rig2sim:spec_hash", spec.spec_hash())
-    for link in spec.links:
-        _write_link(stage, link, spec.contact_offset_m)
     UsdGeom.Scope.Define(stage, f"/{ROOT}/joints")
     links = {link.name: link for link in spec.links}
     for link in spec.links:

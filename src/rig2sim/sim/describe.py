@@ -132,8 +132,15 @@ def main() -> None:
                         else None,
                     )
                 )
-        self_collisions = bool(root.GetAttribute("physxArticulation:enabledSelfCollisions").Get())
-        iterations = int(root.GetAttribute("physxArticulation:solverPositionIterationCount").Get())
+        articulation = next(
+            prim for prim in Usd.PrimRange(root) if prim.HasAPI("PhysicsArticulationRootAPI")
+        )
+        self_collisions = bool(
+            articulation.GetAttribute("physxArticulation:enabledSelfCollisions").Get()
+        )
+        iterations = int(
+            articulation.GetAttribute("physxArticulation:solverPositionIterationCount").Get()
+        )
         sim.reset()
         robot = scene["robot"]
         robot.write_joint_position_to_sim_index(
@@ -161,6 +168,7 @@ def main() -> None:
         description = ArticulationDescription(
             source=name,
             self_collisions=self_collisions,
+            root_link=root_link,
             solver_position_iterations=iterations,
             links=tuple(
                 DescribedLink(

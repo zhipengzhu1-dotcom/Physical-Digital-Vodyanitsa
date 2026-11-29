@@ -55,6 +55,8 @@ class ArticulationDescription(Frozen):
     """Written by sim/describe.py."""
 
     source: str
+    root_link: str
+    """The Link PhysX simulates as the floating base."""
     self_collisions: bool
     solver_position_iterations: int
     links: tuple[DescribedLink, ...]
@@ -92,7 +94,8 @@ def _numbers(collider: Collider, root: g.Vector) -> list[tuple[str, float]]:
 def round_trip_differences(spec: PhysicsProxySpec, loaded: ArticulationDescription) -> list[str]:
     """Everything that did not arrive in Isaac Lab as the spec says: names, joint limits,
     gains, armature, effort limits, mass, inertia, centre of mass, Link and Collider placement.
-    Positions compare relative to the root Link, since the spawn moves the whole articulation."""
+    Positions compare relative to the articulation root, since the spawn moves the whole
+    articulation; a root PhysX chose differently fails on its own."""
     differences: list[str] = []
 
     def compare(what: str, expected: float, found: float) -> None:
@@ -105,6 +108,10 @@ def round_trip_differences(spec: PhysicsProxySpec, loaded: ArticulationDescripti
         differences.append(
             f"self-collisions: spec {spec.self_collisions}, Isaac Lab {loaded.self_collisions}"
         )
+    if loaded.root_link != spec.articulation_root:
+        differences.append(
+            f"articulation root: spec {spec.articulation_root}, Isaac Lab {loaded.root_link}"
+        )
     if loaded.solver_position_iterations != spec.solver_position_iterations:
         differences.append(
             f"solver position iterations: spec {spec.solver_position_iterations}, "
@@ -116,8 +123,8 @@ def round_trip_differences(spec: PhysicsProxySpec, loaded: ArticulationDescripti
             *differences,
             f"Links: spec {[link.name for link in spec.links]}, Isaac Lab {list(links)}",
         ]
-    spec_root = spec.links[0].origin
-    loaded_root = links[spec.links[0].name].origin
+    spec_root = spec.link(spec.articulation_root).origin
+    loaded_root = links[spec.articulation_root].origin
     colliders = {collider.link: collider for collider in loaded.colliders}
     for link in spec.links:
         found = links[link.name]

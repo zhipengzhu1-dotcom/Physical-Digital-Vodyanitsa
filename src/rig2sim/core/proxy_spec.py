@@ -25,6 +25,8 @@ from rig2sim.core.thresholds import (
 
 FORWARD: Final[g.Vector] = (1.0, 0.0, 0.0)
 """The PhysicsProxy faces +x and its left is +y, as the stock humanoid does."""
+FRAME_AXES: Final[tuple[g.Vector, ...]] = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+AXIS_TOLERANCE: Final = 1e-6
 
 
 class Capsule(Frozen):
@@ -87,6 +89,12 @@ class Dof(Frozen):
     effort_limit: PositiveFloat | None
     """N m. None leaves the actuator unlimited, as every drive of the stock humanoid is."""
 
+    @model_validator(mode="after")
+    def _unit_axis(self) -> Self:
+        if abs(g.norm(self.axis) - 1) > AXIS_TOLERANCE:
+            raise ValueError(f"{self.name}: axis {self.axis} is not a unit vector")
+        return self
+
 
 JointKind = Literal["spherical", "revolute", "fixed"]
 DOF_COUNT: Final[dict[JointKind, int]] = {"spherical": 3, "revolute": 1, "fixed": 0}
@@ -106,6 +114,12 @@ class Joint(Frozen):
             raise ValueError(
                 f"a {self.kind} joint has {DOF_COUNT[self.kind]} DOFs, not {len(self.dofs)}"
             )
+        # The USD writer turns a spherical joint about the Link frame's x, y and z, in order.
+        if self.kind == "spherical" and any(
+            g.norm(g.sub(dof.axis, axis)) > AXIS_TOLERANCE
+            for dof, axis in zip(self.dofs, FRAME_AXES, strict=True)
+        ):
+            raise ValueError(f"{self.name}: a spherical joint turns about x, y and z, in order")
         return self
 
 
@@ -129,6 +143,10 @@ class PhysicsProxySpec(Frozen):
     """The SourceAsset the VisualRig came from, relative to the repo."""
     source_sha256: Sha256
     links: Annotated[tuple[Link, ...], Field(min_length=1)]
+    articulation_root: str
+    """The Link PhysX simulates as the floating base. The joint tree starts at the pelvis, but
+    the stock humanoid's articulation root is its torso, and the stock task writes the motion's
+    torso pose to the root."""
     self_collisions: bool
     solver_position_iterations: PositiveInt
     contact_offset_m: PositiveFloat
@@ -173,6 +191,16 @@ def _tree(spec: PhysicsProxySpec) -> Check:
     failures: list[str] = []
     if len(set(names)) != len(names):
         failures.append("two Links share a name")
+    if spec.articulation_root not in parents:
+        failures.append(f"the articulation root {spec.articulation_root} is not a Link")
+    joints = [link.joint for link in spec.links if link.joint is not None]
+    for kind, listed in (
+        ("joints", [joint.name for joint in joints]),
+        ("DOFs", [dof.name for joint in joints for dof in joint.dofs]),
+    ):
+        twice = sorted({name for name in listed if listed.count(name) > 1})
+        if twice:
+            failures.append(f"two {kind} share a name: {', '.join(twice)}")
     roots = [link.name for link in spec.links if link.parent is None]
     if len(roots) != 1:
         failures.append(f"{len(roots)} root Links: {', '.join(roots) or 'none'}")

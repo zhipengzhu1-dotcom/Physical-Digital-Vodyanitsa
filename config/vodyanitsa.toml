@@ -18,8 +18,9 @@ extent_quantiles = [0.02, 0.98]
 # Non-adjacent Colliders shrink until they are at least this far apart at rest (INV-04).
 rest_clearance_m = 0.005
 # Simulation settings that differ from the stock humanoid's, both measured on the SmokeTest Drop
-# at the stock task's 1/60 s step, seed 1. With the stock 4 solver position iterations the
-# ankles overshoot their limits by 13.8 deg (the stock humanoid by 5.2); 16 bring it to 1.1.
+# at the stock task's 1/60 s step, seed 1, with the drives holding the rest pose. With the stock
+# 4 solver position iterations the ankles overshoot their limits by 13.8 deg (the stock humanoid
+# by 5.2); 16 bring it to 1.1.
 # A 5 cm contact offset halves the deepest impact Penetration, from 61 to 28 mm; 10 cm adds
 # nothing. The stock humanoid's velocity iterations, 0, stay.
 solver_position_iterations = 16

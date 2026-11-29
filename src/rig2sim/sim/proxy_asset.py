@@ -15,8 +15,8 @@ from rig2sim.core.proxy_spec import PhysicsProxySpec
 
 
 def proxy_articulation_cfg(usd: Path, spec: PhysicsProxySpec) -> ArticulationCfg:
-    """Spawned at rest: the root Link at its rest origin and every joint at zero."""
-    root = next(link for link in spec.links if link.parent is None)
+    """Spawned at rest: the articulation root at its rest origin and every joint at zero."""
+    root = spec.link(spec.articulation_root)
     articulation = [
         replace(props, solver_position_iteration_count=spec.solver_position_iterations)
         if isinstance(props, PhysxArticulationCfg)

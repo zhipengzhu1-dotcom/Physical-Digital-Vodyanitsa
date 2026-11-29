@@ -152,6 +152,9 @@ STOCK_LINKS: Final = (
 )
 """The stock humanoid's Links, in the order its USD lists them."""
 
+ARTICULATION_ROOT: Final = "torso"
+"""The stock humanoid's articulation root, which the stock task writes the root pose to."""
+
 MIN_LINK_VERTICES: Final = 20
 """A Collider fitted to fewer vertices than this would not describe the Link."""
 MIN_COLLIDER_SIZE_M: Final = 0.005
@@ -219,6 +222,7 @@ def build_proxy(
         source=skeleton.source,
         source_sha256=skeleton.source_sha256,
         links=tuple(links),
+        articulation_root=ARTICULATION_ROOT,
         self_collisions=config.self_collisions,
         solver_position_iterations=config.solver_position_iterations,
         contact_offset_m=config.contact_offset_m,

@@ -14,7 +14,8 @@ class CanonicalJoint(StrEnum):
     motion file, plus the free joint of its root Link. Every one of them is required."""
 
     PELVIS = "pelvis"
-    """The free joint of the root Link."""
+    """The bone that moves the pelvis Link, where the joint tree starts. The stock humanoid's
+    free joint sits on its torso Link."""
     ABDOMEN = "abdomen"
     NECK = "neck"
     LEFT_SHOULDER = "left_shoulder"

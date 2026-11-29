@@ -95,11 +95,16 @@ MAX_PENETRATION_M: Final = 0.01
 and the ground, over the last steps of the SmokeTest Drop. The 1 cm of CONTRACT.md."""
 
 DROP_MAX_IMPACT_PENETRATION_M: Final = 0.05
-"""Penetration over the whole SmokeTest Drop, impacts included. CONTRACT.md started with 1 cm
-for the whole phase; this limit replaces it for impacts, from evidence (Drop, 64 envs):
-- Overlap comes only while Links hit the ground at 6 to 9 m/s. From step 150 on it is under
-  0.5 mm, and over the last 50 steps there is none.
-- It scales with the physics step: 61 mm at the stock task's 1/60 s, 20 mm at 1/120 s.
-- The stock humanoid, under the same Drop, reaches 76 mm at 1/60 s and 50 mm at 1/120 s.
-- The PhysicsProxy's 5 cm contact offset brings it to 24 to 31 mm over seeds 1 to 3. More
-  solver iterations, speculative CCD and effort limits did not bring it lower."""
+"""Penetration over the whole SmokeTest Drop. CONTRACT.md started with 1 cm for the whole phase.
+That is out of reach at the stock task's 1/60 s step, so 1 cm now holds at rest
+(MAX_PENETRATION_M) and this limit guards against Colliders falling through the ground.
+Evidence, Drop with 64 envs at 1/60 s, seeds 1 to 3:
+- The deepest overlap is 24 to 31 mm, always against the ground. PhysX's separations match the
+  overlap computed from Link poses and Collider shapes within 0.01 mm.
+- Overlap over 1 cm is not limited to fast impacts. The penetrating Link approaches at 1.2 to
+  7.9 m/s, and feet at their first touchdown, at 1.2 to 2.3 m/s, sink 10 to 13 mm.
+- Over the last 50 steps the deepest overlap is under 0.05 mm.
+- It scales with the step: 61 mm at 1/60 s and 20 mm at 1/120 s without the contact offset.
+  The stock humanoid reaches 76 mm on the same Drop. More solver iterations, speculative CCD
+  and effort caps did not lower it.
+Whether footfall overlap must stay under 1 cm, as M3 and M5 check feet, is open."""

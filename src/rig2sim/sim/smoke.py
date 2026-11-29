@@ -48,15 +48,14 @@ def main() -> None:
     from isaaclab_physx.physics import PhysxCfg
 
     with simulation(PhysxCfg(), args) as physics:
-        result = run_phase(args, physics, spec, lift=0.0)
+        result = run_phase(args, physics, spec)
         args.out.write_text(result.model_dump_json(indent=1) + "\n", encoding="utf-8")
         print(f"[smoke] {result.model_dump_json()}")
 
 
 def run_phase(
-    args: argparse.Namespace, physics: object, spec: PhysicsProxySpec, *, lift: float
+    args: argparse.Namespace, physics: object, spec: PhysicsProxySpec
 ) -> SmokePhaseResult:
-    """`lift` moves the start up from the phase's own height; a negative one sinks it."""
     import isaaclab.sim as sim_utils
     import torch
     import warp as wp
@@ -103,7 +102,7 @@ def run_phase(
 
     pose = robot.data.default_root_pose.torch.clone()
     pose[:, :3] += scene.env_origins
-    pose[:, 2] += (ZERO_G_LIFT_M if zero_g else DROP_LIFT_M) + lift
+    pose[:, 2] += ZERO_G_LIFT_M if zero_g else DROP_LIFT_M
     if not zero_g:
         generator = torch.Generator(device=device).manual_seed(args.seed)
         heading = 2 * math.pi * torch.rand(count, generator=generator, device=device)
@@ -128,10 +127,11 @@ def run_phase(
     scene.write_data_to_sim()
 
     links = [link.name for link in spec.links]
+    capacity = CONTACTS_PER_LINK * len(links) * count
     contact_view = PhysxManager.get_physics_sim_view().create_rigid_contact_view(
         [f"/World/envs/env_*/Robot/{name}" for name in links],
         filter_patterns=[],
-        max_contact_data_count=CONTACTS_PER_LINK * len(links) * count,
+        max_contact_data_count=capacity,
     )
 
     def as_torch(array: object) -> torch.Tensor:
@@ -143,6 +143,7 @@ def run_phase(
     contacts = 0
     speeds: list[torch.Tensor] = []
     settled_deepest = 0.0
+    busiest = 0
     for step in range(SMOKE_STEPS):
         robot.actuators.target_command.set_position_index(value=rest)
         scene.write_data_to_sim()
@@ -171,6 +172,7 @@ def run_phase(
         _, _, _, separations, counts, _, _ = contact_view.get_raw_contact_data(SMOKE_DT_S)
         reported = int(as_torch(counts).sum())
         contacts += reported
+        busiest = max(busiest, reported)
         if reported:
             depth = float(-as_torch(separations)[:reported].min())
             deepest = max(deepest, depth)
@@ -192,6 +194,8 @@ def run_phase(
         settled_penetration_m=max(settled_deepest, 0.0),
         settled_link_speed_m_s=float(settled.max()),
         contacts=contacts,
+        max_contacts_per_step=busiest,
+        contact_capacity=capacity,
     )
 
 

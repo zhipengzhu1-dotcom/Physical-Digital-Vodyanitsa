@@ -59,12 +59,20 @@ class SmokePhaseResult(Frozen):
     """The largest per-env mean Link speed over the last SETTLE_WINDOW_STEPS steps."""
     contacts: int
     """Contacts PhysX reported over the phase."""
+    max_contacts_per_step: int
+    contact_capacity: int
+    """Room in PhysX's contact buffer. A step that fills it can leave contacts unreported."""
 
 
 def judge(result: SmokePhaseResult) -> list[str]:
     failures: list[str] = []
     if result.non_finite:
         failures.append("Blowup: a non-finite state")
+    if result.max_contacts_per_step >= result.contact_capacity:
+        failures.append(
+            f"{result.max_contacts_per_step} contacts in one step fill the buffer of "
+            f"{result.contact_capacity}, so Penetration may go unreported"
+        )
 
     def at_most(what: str, value: float, limit: float, unit: str, scale: float = 1.0) -> None:
         if not value < limit:

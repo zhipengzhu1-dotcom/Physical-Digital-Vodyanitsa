@@ -45,8 +45,10 @@ STOCK_DOFS = [
 """The DOF names of the stock dance motion file."""
 
 
-def build(limb_radius: float = 1.0, **changes: Any) -> tuple[PhysicsProxySpec, tuple[LinkFit, ...]]:
-    rig, vertices = body(limb_radius=limb_radius)
+def build(
+    limb_radius: float = 1.0, arm_drop_deg: float = 26.6, **changes: Any
+) -> tuple[PhysicsProxySpec, tuple[LinkFit, ...]]:
+    rig, vertices = body(limb_radius=limb_radius, arm_drop_deg=arm_drop_deg)
     return build_proxy(rig, propose_bone_map(rig), vertices, PROXY.model_copy(update=changes))
 
 
@@ -57,12 +59,16 @@ def test_the_proxy_has_the_stock_humanoids_links_and_dof_names() -> None:
     assert sorted(names) == sorted(STOCK_DOFS)
 
 
-@given(limb_radius=st.floats(0.6, 1.4), total_mass_kg=st.floats(30.0, 90.0))
+@given(
+    limb_radius=st.floats(0.6, 1.4),
+    arm_drop_deg=st.floats(10.0, 60.0),
+    total_mass_kg=st.floats(30.0, 90.0),
+)
 @settings(max_examples=25, deadline=None)
 def test_a_plausible_body_gives_a_spec_that_passes_every_check(
-    limb_radius: float, total_mass_kg: float
+    limb_radius: float, arm_drop_deg: float, total_mass_kg: float
 ) -> None:
-    spec, _ = build(limb_radius, total_mass_kg=total_mass_kg)
+    spec, _ = build(limb_radius, arm_drop_deg, total_mass_kg=total_mass_kg)
     assert math.isclose(sum(link.mass for link in spec.links), total_mass_kg)
     closest = min(collider_distance(placed(a), placed(b)) for a, b in non_adjacent_pairs(spec))
     assert closest >= PROXY.rest_clearance_m * 0.999
@@ -175,6 +181,42 @@ def test_inertia_that_breaks_the_triangle_inequality_fails() -> None:
         inertia["izz"] = 3 * (inertia["ixx"] + inertia["iyy"])
 
     assert "head: principal moments" in refused(break_inertia)
+
+
+def test_a_spherical_joint_off_the_frame_axes_fails() -> None:
+    def turn(data: dict[str, Any]) -> None:
+        link(data, "left_thigh")["joint"]["dofs"][0]["axis"] = (0.0, 1.0, 0.0)
+
+    assert "left_thigh: a spherical joint turns about x, y and z, in order" in refused(turn)
+
+
+def test_a_hinge_axis_that_is_not_a_unit_vector_fails() -> None:
+    def stretch(data: dict[str, Any]) -> None:
+        dof = link(data, "left_shin")["joint"]["dofs"][0]
+        dof["axis"] = tuple(5 * value for value in dof["axis"])
+
+    assert "left_knee: axis" in refused(stretch)
+
+
+def test_an_infinite_value_fails() -> None:
+    def infinite(data: dict[str, Any]) -> None:
+        link(data, "head")["mass"] = math.inf
+
+    assert "finite number" in refused(infinite)
+
+
+def test_two_dofs_with_one_name_fail() -> None:
+    def rename(data: dict[str, Any]) -> None:
+        link(data, "left_shin")["joint"]["dofs"][0]["name"] = "right_knee"
+
+    assert "two DOFs share a name: right_knee" in refused(rename)
+
+
+def test_an_articulation_root_that_is_not_a_link_fails() -> None:
+    def rename(data: dict[str, Any]) -> None:
+        data["articulation_root"] = "chest"
+
+    assert "the articulation root chest is not a Link" in refused(rename)
 
 
 def test_a_second_root_fails() -> None:
