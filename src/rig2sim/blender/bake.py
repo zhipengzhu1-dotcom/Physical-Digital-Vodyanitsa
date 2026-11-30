@@ -11,9 +11,9 @@ It loads the SourceAsset as intake does, mutes the rig's IK, keys the plan's bon
 SourceAsset's own rigid bodies with MMD Tools and bakes them over the keyed animation, in a rigid
 body world with the given substeps per frame and solver iterations (config/vodyanitsa.toml,
 [secondary]). Into the directory it writes measurements.json (core/bake.py BakeMeasurements),
-rigid_bodies.npz (every rigid body's centre in every frame, for core/secondary.py), baked.blend,
-and clip.mp4: the plan's clip frames, after the lead-in, seen from the plan's camera. With
---no-render it writes rigid_bodies.npz and baked.blend alone.
+rigid_bodies.npz (every rigid body's pose in every frame, and every joint's frame and limits, for
+core/secondary.py), baked.blend, and clip.mp4: the plan's clip frames, after the lead-in, seen
+from the plan's camera. With --no-render it writes rigid_bodies.npz and baked.blend alone.
 """
 
 import argparse
@@ -100,6 +100,8 @@ def main() -> None:
         for constraint in bone.constraints
         if constraint.type == "IK" and not constraint.mute
     )
+    scene.frame_set(1)
+    joint_frames = [joint_frame(joint, unit) for joint in joints]
     measured = measure(armature, plan, unit, rigid_bodies)
     index = {item.name: number for number, item in enumerate(rigid_bodies)}
     with (out / "rigid_bodies.npz").open("wb") as file:
@@ -119,7 +121,15 @@ def main() -> None:
                 ],
                 dtype=np.int64,
             ).reshape(-1, 2),
+            joint_frames=np.array(joint_frames, dtype=np.float64).reshape(-1, 7),
+            linear_limits=np.array(
+                [limits(joint, "lin", unit) for joint in joints], dtype=np.float64
+            ).reshape(-1, 3, 2),
+            angular_limits=np.array(
+                [limits(joint, "ang", 1.0) for joint in joints], dtype=np.float64
+            ).reshape(-1, 3, 2),
             centres=np.asarray(measured.centres, dtype=np.float64) * unit,
+            rotations=np.asarray(measured.body_rotations, dtype=np.float64),
         )
     bpy.ops.wm.save_as_mainfile(filepath=str(out / "baked.blend"))
     if arguments.no_render:
@@ -296,12 +306,13 @@ class Measured:
         self.copies: tuple[CopyError, ...] = ()
         self.foot_lowest: dict[str, tuple[float, ...]] = {}
         self.centres: list[list[tuple[float, float, float]]] = []
+        self.body_rotations: list[list[g.Quaternion]] = []
 
 
 def measure(armature: Any, plan: BakePlan, unit: float, rigid_bodies: list[Any]) -> Measured:
     """Every frame, in order: the keyed bones' rotations, the measured bones' heads, how far each
-    copy strays from its bone's motion, each foot's lowest vertex, and every rigid body's
-    centre."""
+    copy strays from its bone's motion, each foot's lowest vertex, and every rigid body's centre
+    and rotation."""
     scene = bpy.context.scene
     bones = armature.pose.bones
     feet = foot_vertices(armature, plan)
@@ -339,6 +350,9 @@ def measure(armature: Any, plan: BakePlan, unit: float, rigid_bodies: list[Any])
             ]
             lowest[side].append(min(heights) * unit)
         found.centres.append([tuple(body.matrix_world.translation) for body in rigid_bodies])
+        found.body_rotations.append(
+            [quaternion_from_blender(body.matrix_world.to_quaternion()) for body in rigid_bodies]
+        )
     found.copies = tuple(
         CopyError(bone=copy, source=source, position_m=off, angle_rad=turned, frame=at)
         for (copy, source), (off, turned, at) in worst.items()
@@ -391,6 +405,29 @@ def foot_vertices(armature: Any, plan: BakePlan) -> dict[str, list[tuple[Any, An
     for side, found in out.items():
         if not found:
             raise SystemExit(f"no vertex of the VisualRig follows the {side} foot's bones")
+    return out
+
+
+def joint_frame(joint: Any, unit: float) -> tuple[float, ...]:
+    """Where the joint's empty is, and how it is turned: Bullet fixes this frame in each of the
+    two bodies when the rigid body world starts, on the cache's first frame."""
+    matrix = joint.matrix_world
+    return (
+        *(x * unit for x in matrix.translation),
+        *quaternion_from_blender(matrix.to_quaternion()),
+    )
+
+
+def limits(joint: Any, kind: str, unit: float) -> list[tuple[float, float]]:
+    """Lower and upper limit per axis of the joint's frame, NaN for an axis Bullet leaves free:
+    its limit off, or the lower limit above the upper."""
+    constraint = joint.rigid_body_constraint
+    out: list[tuple[float, float]] = []
+    for axis in "xyz":
+        lower = getattr(constraint, f"limit_{kind}_{axis}_lower") * unit
+        upper = getattr(constraint, f"limit_{kind}_{axis}_upper") * unit
+        used = getattr(constraint, f"use_limit_{kind}_{axis}") and lower <= upper
+        out.append((lower, upper) if used else (math.nan, math.nan))
     return out
 
 

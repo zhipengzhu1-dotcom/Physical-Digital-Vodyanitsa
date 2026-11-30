@@ -11,6 +11,7 @@ VisualClipping is left to the eye: nothing here tests it.
 """
 
 import dataclasses
+import math
 import re
 import shutil
 import sys
@@ -37,10 +38,15 @@ from rig2sim.core.motion import Clip, no_penetration, only_feet_on_ground, soles
 from rig2sim.core.perf import PerfRecord
 from rig2sim.core.proxy_spec import PhysicsProxySpec
 from rig2sim.core.rollout import RolloutRecord
-from rig2sim.core.secondary import Chain, judge_chains
+from rig2sim.core.secondary import Chain, RigidBodies, judge_chains
 from rig2sim.core.skeleton import VisualSkeleton
 from rig2sim.core.stack import load_stack_pin
-from rig2sim.core.thresholds import ROLLOUT_PENETRATION_TOLERANCE
+from rig2sim.core.thresholds import (
+    ROLLOUT_PENETRATION_TOLERANCE,
+    SECONDARY_LIMIT_MARGIN_M,
+    SECONDARY_LIMIT_MARGIN_RAD,
+    SECONDARY_MAX_SPEED_M_S,
+)
 from rig2sim.core.units import quaternion_from_motion_loader
 from rig2sim.verify.evaluate import policy_spec_hash
 from rig2sim.verify.host import blender_executable, check_stack_pin
@@ -242,14 +248,22 @@ def chains_of_bake(
     out: Path, plan: BakePlan, clip: Clip, spec: PhysicsProxySpec
 ) -> tuple[Chain, ...]:
     with np.load(out / "rigid_bodies.npz") as data:
-        names = [str(name) for name in data["names"]]
-        dynamic = [bool(flag) for flag in data["dynamic"]]
-        joints = [(int(a), int(b)) for a, b in data["joints"]]
-        centres = data["centres"].astype(np.float64)
+        bodies = RigidBodies(
+            names=tuple(str(name) for name in data["names"]),
+            dynamic=tuple(bool(flag) for flag in data["dynamic"]),
+            joints=tuple((int(a), int(b)) for a, b in data["joints"]),
+            joint_frames=data["joint_frames"].astype(np.float64),
+            linear_limits=data["linear_limits"].astype(np.float64),
+            angular_limits=data["angular_limits"].astype(np.float64),
+            centres=data["centres"].astype(np.float64),
+            rotations=data["rotations"].astype(np.float64),
+        )
     poses = [proxy_poses(motions, spec) for motions in planned_motions(clip, spec)]
-    if len(poses) != len(centres) or len(poses) != len(plan.keys):
-        raise SystemExit(f"{len(centres)} frames of rigid bodies for {len(poses)} planned frames")
-    return judge_chains(names, dynamic, joints, centres, poses, spec, plan.fps, plan.lead_in)
+    if len(poses) != len(bodies.centres) or len(poses) != len(plan.keys):
+        raise SystemExit(
+            f"{len(bodies.centres)} frames of rigid bodies for {len(poses)} planned frames"
+        )
+    return judge_chains(bodies, poses, spec, plan.fps, plan.lead_in)
 
 
 def chain_lines(chains: tuple[Chain, ...]) -> list[str]:
@@ -257,13 +271,15 @@ def chain_lines(chains: tuple[Chain, ...]) -> list[str]:
     through = [chain for chain in chains if chain.passes_through]
     lines = [
         f"SecondaryMotion  {len(chains)} chains of {sum(c.bodies for c in chains)} rigid bodies; "
-        f"{len(exploded)} explode, {len(through)} pass into the body in the clip (reported, "
-        "not failed; thresholds guessed)"
+        f"{len(exploded)} explode (a joint past its own limits by "
+        f"{SECONDARY_LIMIT_MARGIN_M * 1000:g} mm or {math.degrees(SECONDARY_LIMIT_MARGIN_RAD):g} "
+        f"deg, a body over {SECONDARY_MAX_SPEED_M_S:g} m/s, or out of the numbers), "
+        f"{len(through)} pass into the body in the clip (reported, not failed; thresholds guessed)"
     ]
     for chain in exploded:
         lines.append(
-            f"  explodes  {chain.name}: stretch {chain.stretch:.0%} at clip frame "
-            f"{chain.stretch_frame}, {chain.speed_m_s:.1f} m/s at clip frame {chain.speed_frame}"
+            f"  explodes  {chain.name}: {_linear(chain)}; {_angular(chain)}; "
+            f"{chain.speed_m_s:.1f} m/s at clip frame {chain.speed_frame}"
             + (", left the numbers" if chain.non_finite else "")
         )
     for chain in through:
@@ -272,6 +288,20 @@ def chain_lines(chains: tuple[Chain, ...]) -> list[str]:
             f"{chain.pass_through_link} at clip frame {chain.pass_through_frame}"
         )
     return lines
+
+
+def _linear(chain: Chain) -> str:
+    return (
+        f"{chain.linear.amount * 1000:.1f} mm past a linear limit ({chain.linear.joint or '-'}, "
+        f"clip frame {chain.linear.frame})"
+    )
+
+
+def _angular(chain: Chain) -> str:
+    return (
+        f"{math.degrees(chain.angular.amount):.1f} deg past an angular limit "
+        f"({chain.angular.joint or '-'}, clip frame {chain.angular.frame})"
+    )
 
 
 def _print_rollout(record: RolloutRecord, clip: Clip) -> None:
@@ -394,13 +424,14 @@ def render_report(
             rows.append(f"| {check.name} | {verdict} | {check.measured} |")
         rows += ["", *(f"    {line}" for line in chain_lines(chains)), ""]
         rows += [
-            "| Chain | Bodies | Hangs from | Stretch | Fastest m/s | Into the body |",
-            "|---|---|---|---|---|---|",
+            "| Chain | Bodies | Hangs from | Past a linear limit | Past an angular limit | "
+            "Fastest m/s | Into the body |",
+            "|---|---|---|---|---|---|---|",
         ]
         for chain in chains:
             rows.append(
                 f"| {chain.name} | {chain.bodies} | {', '.join(chain.hangs_from) or '-'} | "
-                f"{chain.stretch:.0%} | {chain.speed_m_s:.2f} | "
+                f"{_linear(chain)} | {_angular(chain)} | {chain.speed_m_s:.2f} | "
                 f"{chain.pass_through_m * 1000:.0f} mm {chain.pass_through_link} |"
             )
         rows.append("")

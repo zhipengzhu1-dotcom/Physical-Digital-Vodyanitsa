@@ -185,12 +185,13 @@ CONTACT_SOLE_HEIGHT_M: Final = 0.002
 """M5: a frame is a contact frame for a foot when its sole on the PhysicsProxy is at most this far
 above the ground. Guessed: in the M4 Rollout a foot that stands sits within 0.2 mm of the ground
 (the 5th to 75th percentiles of 600 sole heights, -0.2 to 0.0 mm), so one 2 mm up is lifting."""
-SECONDARY_MAX_STRETCH: Final = 0.5
-"""M5: a SecondaryMotion chain explodes when a joint of its rigid bodies grows to this share past
-its settled length, the one it has at the end of the lead-in, measured from 4 cm at the least
-(secondary.MIN_JOINT_LENGTH_M). Guessed: MMD joints hold their bodies nearly together, so half again
-is a chain coming apart. Against the rest length, skirt joints that hang 47 to 55% longer once
-settled counted as coming apart."""
+SECONDARY_LIMIT_MARGIN_M: Final = 0.01
+"""M5 (user, 2026-11-30): a SecondaryMotion chain explodes when a joint of its rigid bodies holds
+them this much further apart than its own linear limits allow (core/secondary.py). Guessed before
+measuring: half the 2 cm pass-through depth, about a hair body's radius."""
+SECONDARY_LIMIT_MARGIN_RAD: Final = math.radians(10)
+"""M5 (user, 2026-11-30): or turns them this much further than its own angular limits allow.
+Guessed before measuring, a round angle."""
 SECONDARY_MAX_SPEED_M_S: Final = 20.0
 """M5: or when one of its rigid bodies moves faster than this. Guessed, the Drop phase's Link speed
 cap, DROP_MAX_LINK_SPEED_M_S."""
