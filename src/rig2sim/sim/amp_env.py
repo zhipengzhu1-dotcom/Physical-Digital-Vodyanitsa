@@ -16,6 +16,8 @@ Changed from the stock environment:
   it pairs the new target with the state one physics step old (build/checks/m35/step1/).
 - The action mapping clips actions and caps each 3-DOF joint's target short of the rotation-vector
   flip (sim/action_mapping.py `pd_targets`, user, 2026-11-30).
+- A reset takes the motion times it is given, so the tracking task (sim/tracking_env.py) can keep
+  the times it starts its envs at.
 """
 
 from __future__ import annotations
@@ -160,11 +162,14 @@ class AmpEnv(DirectRLEnv):
         return root_state, joint_pos, joint_vel
 
     def _reset_strategy_random(
-        self, env_ids: torch.Tensor, start: bool = False
+        self, env_ids: torch.Tensor, start: bool = False, times: np.ndarray | None = None
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        # sample random motion times (or zeros if start is True)
+        # sample random motion times (or zeros if start is True), unless the caller drew them
         num_samples = env_ids.shape[0]
-        times = np.zeros(num_samples) if start else self._motion_loader.sample_times(num_samples)
+        if times is None:
+            times = (
+                np.zeros(num_samples) if start else self._motion_loader.sample_times(num_samples)
+            )
         # sample random motions
         (
             dof_positions,

@@ -1,0 +1,78 @@
+# PPO for the tracking task (sim/tracking_env.py, CONTRACT.md D1). The policy and value networks,
+# the fixed action noise, the rollout length, epochs, learning rate, clipping and preprocessors
+# are those of the stock dance task's AMP config, which M4 trained with
+# (isaaclab_tasks/contrib/humanoid_amp/agents/skrl_dance_amp_cfg.yaml), without its discriminator.
+# The budget is M4's in env-steps.
+# Differences:
+# - 16 mini-batches where the AMP config has 2. With 2, a run at 25600 envs learned no faster per
+#   timestep than one at 4096 (reward 17 at timestep 2816 against 17 at 3264, measured): it was
+#   bound by its 12 gradient steps an update, not by data. 16 gives 96 steps on batches of 25600.
+# - Truncated episodes bootstrap their value, since an episode here ends at a time limit while
+#   the dance goes on.
+# - A checkpoint every 3200 timesteps, a quarter of the full run's 12800 at 25600 envs.
+
+seed: 42
+
+models:
+  separate: True
+  policy:
+    class: GaussianMixin
+    clip_actions: False
+    clip_log_std: True
+    min_log_std: -20.0
+    max_log_std: 2.0
+    initial_log_std: -2.9
+    fixed_log_std: True
+    network:
+      - name: net
+        input: OBSERVATIONS
+        layers: [1024, 512]
+        activations: relu
+    output: ACTIONS
+  value:
+    class: DeterministicMixin
+    clip_actions: False
+    network:
+      - name: net
+        input: OBSERVATIONS
+        layers: [1024, 512]
+        activations: relu
+    output: ONE
+
+memory:
+  class: RandomMemory
+  memory_size: -1
+
+agent:
+  class: PPO
+  rollouts: 16
+  learning_epochs: 6
+  mini_batches: 16
+  discount_factor: 0.99
+  gae_lambda: 0.95
+  learning_rate: 5.0e-05
+  learning_rate_scheduler: null
+  learning_rate_scheduler_kwargs: null
+  observation_preprocessor: RunningStandardScaler
+  observation_preprocessor_kwargs: null
+  state_preprocessor: null
+  state_preprocessor_kwargs: null
+  value_preprocessor: RunningStandardScaler
+  value_preprocessor_kwargs: null
+  grad_norm_clip: 0.0
+  ratio_clip: 0.2
+  value_clip: 0.2
+  entropy_loss_scale: 0.0
+  value_loss_scale: 2.5
+  kl_threshold: 0.0
+  time_limit_bootstrap: True
+  experiment:
+    directory: "proxy_tracking_dance"
+    experiment_name: ""
+    write_interval: auto
+    checkpoint_interval: 3200
+
+trainer:
+  class: SequentialTrainer
+  timesteps: 80000
+  environment_info: log

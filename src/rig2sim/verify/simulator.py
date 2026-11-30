@@ -44,6 +44,14 @@ TASKS = {
         seed=42,
         on_proxy=True,
     ),
+    "tracking": Task(
+        gym_id="Rig2sim-Tracking-Dance-Proxy",
+        rl_library="skrl",
+        algorithm="PPO",
+        iterations=400,
+        seed=42,
+        on_proxy=True,
+    ),
 }
 
 
