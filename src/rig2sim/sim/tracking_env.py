@@ -2,16 +2,30 @@
 mapping, rewarded each control step for agreeing with the ReferenceMotion's frame at that step's
 clip time (sim/tracking.py). An env starts at a clip time drawn as the AMP task draws it, in the
 ReferenceMotion's state at that time, and its clip time then runs with the episode. It ends when
-the reference body falls under the termination height, as the AMP task does, or at a Blowup."""
+the reference body falls under the termination height, as the AMP task does, or at a Blowup.
+
+Every env's last control steps are kept (sim/blowup_recorder.py). When a Blowup ends an env, its
+entries go to a dump with what a replay needs (sim/blowup_replay.py): `blowups/` under the working
+directory when that is under build/, as `verify train`'s run directory is, else build/blowups/."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import torch
+import warp as wp
 
 from rig2sim.sim.amp_env import AmpEnv, compute_obs
+from rig2sim.sim.amp_env_cfg import BUILD
+from rig2sim.sim.blowup_recorder import BlowupDump, BlowupRecorder, BodyState, write_dump
 from rig2sim.sim.tracking import Agreement, Frame, ReferenceTable, agreement, blown_up
 from rig2sim.sim.tracking_env_cfg import ProxyTrackingEnvCfg
+
+
+def blowup_dir() -> Path:
+    here = Path.cwd().resolve()
+    return here / "blowups" if here.is_relative_to(BUILD) else BUILD / "blowups"
 
 
 class TrackingEnv(AmpEnv):
@@ -36,6 +50,12 @@ class TrackingEnv(AmpEnv):
         self.start_times = torch.zeros(self.num_envs, device=self.device)
         self.agreement: Agreement | None = None
         self.blown = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self.recorder = BlowupRecorder(self.num_envs, self.robot.num_joints, device=self.device)
+        data = self.robot.data
+        # As the startup domain randomisation left them.
+        self.masses_kg = data.body_mass.torch.cpu().numpy()
+        self.inertias = data.body_inertia.torch.cpu().numpy()
+        self.materials = wp.to_torch(self.robot.root_view.get_material_properties()).cpu().numpy()
 
     def clip_times(self, steps_ahead: int = 0) -> torch.Tensor:
         return self.start_times + (self.episode_length_buf + steps_ahead) * self.step_dt
@@ -54,6 +74,19 @@ class TrackingEnv(AmpEnv):
             root_angular_velocity=data.body_ang_vel_w.torch[:, root],
             key_positions=positions[:, self.key_body_indexes] - origins.unsqueeze(1),
         )
+
+    def body_state(self) -> BodyState:
+        data = self.robot.data
+        return BodyState(
+            root_pose=data.root_link_pose_w.torch,
+            root_velocity=data.root_com_vel_w.torch,
+            joint_positions=data.joint_pos.torch,
+            joint_velocities=data.joint_vel.torch,
+        )
+
+    def _pre_physics_step(self, actions: torch.Tensor):
+        super()._pre_physics_step(actions)
+        self.recorder.begin_step(self.actions)
 
     def _get_observations(self) -> dict:
         own = super()._get_observations()["policy"]
@@ -102,9 +135,40 @@ class TrackingEnv(AmpEnv):
             data.joint_pos.torch,
             data.joint_vel.torch,
         )
+        fastest = data.body_lin_vel_w.torch.norm(dim=-1).max(dim=-1).values
+        self.recorder.after_physics(
+            self.body_state(), self.clip_times(), self.episode_length_buf, fastest
+        )
         if self.cfg.early_termination:
             died = died | self.blown
+            if self.blown.any():
+                self.dump_blowups()
         return died, time_out | (self.clip_times() >= self.reference.duration + self.cfg.end_hold_s)
+
+    def dump_blowups(self) -> None:
+        directory = blowup_dir()
+        for env in self.blown.nonzero().flatten().tolist():
+            path = directory / f"step{self.common_step_counter:07d}-env{env:05d}.npz"
+            write_dump(
+                path,
+                BlowupDump(
+                    history=self.recorder.history(env),
+                    masses_kg=self.masses_kg[env],
+                    inertias=self.inertias[env],
+                    materials=self.materials[env],
+                    env=env,
+                    num_envs=self.num_envs,
+                    env_origin=self.scene.env_origins[env].cpu().numpy(),
+                    seed=-1 if self.cfg.seed is None else self.cfg.seed,
+                    spec_hash=self.cfg.spec_hash or "",
+                    step=self.common_step_counter,
+                    joint_names=list(self.robot.data.joint_names),
+                    body_names=list(self.robot.data.body_names),
+                    physics_dt_s=self.physics_dt,
+                    decimation=self.cfg.decimation,
+                ),
+            )
+            print(f"[tracking] Blowup in env {env} at step {self.common_step_counter}: {path}")
 
     def _reset_strategy_random(
         self, env_ids: torch.Tensor, start: bool = False, times: np.ndarray | None = None
@@ -113,4 +177,9 @@ class TrackingEnv(AmpEnv):
         if times is None:
             times = np.zeros(count) if start else self._motion_loader.sample_times(count)
         self.start_times[env_ids] = torch.as_tensor(times, dtype=torch.float32, device=self.device)
-        return super()._reset_strategy_random(env_ids, start, times)
+        root_state, joint_positions, joint_velocities = super()._reset_strategy_random(
+            env_ids, start, times
+        )
+        written = BodyState(root_state[:, :7], root_state[:, 7:], joint_positions, joint_velocities)
+        self.recorder.reset_written(env_ids, written)
+        return root_state, joint_positions, joint_velocities

@@ -7,6 +7,8 @@ from typing import Any
 
 import torch
 
+from rig2sim.sim.blowup_recorder import BlowupRecorder
+
 
 def push(
     robot: Any,
@@ -28,5 +30,9 @@ def push(
 
 
 def push_event(env: Any, env_ids: torch.Tensor, speed_range_m_s: tuple[float, float]) -> None:
-    """The push as an Isaac Lab event term, on the scene's `robot`."""
-    push(env.scene["robot"], env_ids, speed_range_m_s)
+    """The push as an Isaac Lab event term, on the scene's `robot`. A task that keeps a
+    BlowupRecorder as `recorder` gets the push in it."""
+    added = push(env.scene["robot"], env_ids, speed_range_m_s)
+    recorder = getattr(env, "recorder", None)
+    if isinstance(recorder, BlowupRecorder):
+        recorder.pushed(env_ids, added)
