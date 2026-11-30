@@ -24,6 +24,15 @@ class ProxyTrackingEnvCfg(ProxyDanceEnvCfg):
     """A reset places the body in the ReferenceMotion's pose, on the ground, where the reward
     wants it. The 0.15 m lift of the AMP task would start every episode with a root error."""
 
+    clear_ground_contacts: bool = True
+    """Hold an env clear of the ground for the first physics step after a reset, then put it back
+    in the state the reset left it in (TrackingEnv._apply_action). PhysX keeps a foot's friction
+    anchors on the ground from one step to the next and checks them only along the contact normal,
+    so a reset that moves a standing foot to another spot on the ground keeps its anchor where it
+    stood, and friction pulls it back there: the Blowups of the tracking task. The clearing step
+    costs the env its first physics step: the first control step of an episode runs 1/60 s of
+    physics, not 1/30 s."""
+
     end_hold_s: float = 0.0
     """Past the clip's end the ReferenceMotion holds its last frame. In training an episode times
     out this long into that hold. The ReferenceMotion's own ending holds a two-foot stand for the
