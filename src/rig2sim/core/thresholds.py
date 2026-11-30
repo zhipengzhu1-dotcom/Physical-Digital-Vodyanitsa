@@ -107,16 +107,27 @@ the PhysicsProxy's own results on at least this many seeds. `verify sim --baseli
 to this."""
 
 SMOKE_BASELINE_SPREAD_FACTOR: Final = 2.0
-"""SmokeTest, Drop and RandomAction (user, 2026-11-30, decision 2): a run fails when its deepest
-Penetration, or its largest limit overshoot, is over its regression baseline's worst plus this
-times the baseline's spread, the largest minus the smallest over the baseline's seeds. About twice
-the measured spread, as the speed tolerance sits above the spread of the speed baseline.
+"""SmokeTest, Drop and RandomAction (user, 2026-11-30, decision 2): a run fails when its
+Penetration, as a share of the thinner Collider's thickness, or its largest limit overshoot, is
+over its regression baseline's worst plus a tolerance: the larger of this times the baseline's
+spread, the largest minus the smallest over the baseline's seeds, and the metric's floor below
+(user, 2026-11-30, answers 1 and 2). About twice the measured spread, as the speed tolerance sits
+above the spread of the speed baseline.
 
 It replaces 1.25 times the stock body's value on the same test and seed, which was narrower than
 the stock body's own spread: its Drop overshoot read 2.37, 0.44 and 0.35 deg on seeds 1 to 3, its
 RandomAction Penetration 21.0, 30.8 and 16.8 mm (perf/stock-smoke.jsonl at 5796da6). Absolute
 limits come first: no Blowup, the phase's speed cap, and no Collider deeper into another, or into
 the ground, than its own full thickness."""
+
+SMOKE_BASELINE_PENETRATION_FLOOR: Final = 0.05
+SMOKE_BASELINE_OVERSHOOT_FLOOR_RAD: Final = math.radians(0.5)
+"""The smallest regression tolerance (user, 2026-11-30, answer 1), so a metric whose baseline
+seeds happen to agree does not fail on any change at all. Guessed. The Penetration floor is 5% of
+the thinner Collider's thickness, 2.4 mm on her shins and 7.9 mm on her torso. The overshoot floor
+is the angle ZeroGHold allows a joint to drift. Neither binds on her first baseline: twice its
+spread is 0.170 and 0.670 of a thickness and 2.26 and 2.65 deg on Drop and RandomAction
+(build/sim/20261130T063831Z)."""
 
 FK_MAX_POSITION_ERROR_M: Final = 1e-4
 FK_MAX_ANGLE_ERROR_RAD: Final = math.radians(0.01)

@@ -167,9 +167,9 @@ class ProxyEventsCfg:
 
 @configclass
 class ProxyDanceEnvCfg(AmpEnvCfg):
-    """Her ReferenceMotion on her PhysicsProxy (CONTRACT.md M4, D1: AMP first), trained with
-    domain randomisation. Playing, exporting and evaluating run the nominal body without it; the
-    evaluator pushes by its own fixed rule (core/evaluation.py)."""
+    """Her ReferenceMotion on her PhysicsProxy (CONTRACT.md M4, D1: AMP, the user's choice on
+    2026-11-30), trained with domain randomisation. Playing, exporting and evaluating run the
+    nominal body without it; the evaluator pushes by its own fixed rule (core/evaluation.py)."""
 
     motion_file = str(REFERENCE_MOTION)
     events: ProxyEventsCfg | None = ProxyEventsCfg()

@@ -4,10 +4,11 @@ so editing it leaves the SmokeTest code hash, and every baseline keyed on it, as
 
 - Absolute limits: no Blowup, room in the contact buffer, the phase's speed cap, no pass-through,
   and Drop's settled speed. ZeroGHold has its own.
-- Regression gate, Drop and RandomAction (user, 2026-11-30, decision 2): her deepest Penetration
-  and largest limit overshoot stay under her own baseline's worst plus
-  SMOKE_BASELINE_SPREAD_FACTOR times its spread. Baselines are kept in perf/smoke-baseline.jsonl,
-  keyed on her PhysicsProxySpec hash and the SmokeTest code hash.
+- Regression gate, Drop and RandomAction (user, 2026-11-30, decision 2 and answers 1 and 2): her
+  Penetration, as a share of the thinner Collider's thickness, and her largest limit overshoot stay
+  under her own baseline's worst plus a tolerance, the larger of SMOKE_BASELINE_SPREAD_FACTOR times
+  its spread and the metric's floor. Baselines are kept in perf/smoke-baseline.jsonl, keyed on her
+  PhysicsProxySpec hash and the SmokeTest code hash.
 - The stock body's results on the same tests, kept in perf/stock-smoke.jsonl, are reported beside
   hers and never judged.
 """
@@ -33,6 +34,8 @@ from rig2sim.core.thresholds import (
     DROP_MAX_LINK_SPEED_M_S,
     DROP_MAX_SETTLED_LINK_SPEED_M_S,
     RANDOM_ACTION_MAX_LINK_SPEED_M_S,
+    SMOKE_BASELINE_OVERSHOOT_FLOOR_RAD,
+    SMOKE_BASELINE_PENETRATION_FLOOR,
     SMOKE_BASELINE_SEEDS,
     SMOKE_BASELINE_SPREAD_FACTOR,
     ZERO_G_MAX_JOINT_DRIFT_RAD,
@@ -80,7 +83,7 @@ class BaselineSeed(Frozen):
     """One seed of a phase baseline: the gated values only."""
 
     seed: int
-    max_penetration_m: NonNegativeFloat
+    max_thickness_share: NonNegativeFloat
     max_limit_overshoot_rad: NonNegativeFloat
 
 
@@ -89,11 +92,13 @@ class GatedMetric:
     """A value the regression gate holds to the baseline. Lower is better."""
 
     name: str
-    field: Literal["max_penetration_m", "max_limit_overshoot_rad"]
+    field: Literal["max_thickness_share", "max_limit_overshoot_rad"]
     """Its field in SmokePhaseResult and BaselineSeed."""
     unit: str
     scale: float
-    """From metres or radians to `unit`."""
+    """From the field's unit to `unit`."""
+    floor: float
+    """The smallest tolerance, in the field's unit."""
 
     def of(self, measured: SmokePhaseResult | BaselineSeed) -> float:
         return float(getattr(measured, self.field))
@@ -103,8 +108,20 @@ class GatedMetric:
 
 
 GATED_METRICS: Final = (
-    GatedMetric("Penetration", "max_penetration_m", "mm", 1000.0),
-    GatedMetric("limit overshoot", "max_limit_overshoot_rad", "deg", 180 / math.pi),
+    GatedMetric(
+        "Penetration",
+        "max_thickness_share",
+        "of a thickness",
+        1.0,
+        SMOKE_BASELINE_PENETRATION_FLOOR,
+    ),
+    GatedMetric(
+        "limit overshoot",
+        "max_limit_overshoot_rad",
+        "deg",
+        180 / math.pi,
+        SMOKE_BASELINE_OVERSHOOT_FLOOR_RAD,
+    ),
 )
 
 
@@ -113,8 +130,10 @@ class MetricLimit(NamedTuple):
     """The largest value over the baseline's seeds."""
     spread: float
     """The largest minus the smallest."""
+    tolerance: float
+    """The larger of SMOKE_BASELINE_SPREAD_FACTOR * spread and the metric's floor."""
     limit: float
-    """worst + SMOKE_BASELINE_SPREAD_FACTOR * spread. A run over it fails."""
+    """worst + tolerance. A run over it fails."""
 
 
 class PhaseBaseline(Frozen):
@@ -139,7 +158,8 @@ class PhaseBaseline(Frozen):
     def limit(self, metric: GatedMetric) -> MetricLimit:
         values = [metric.of(seed) for seed in self.seeds]
         worst, spread = max(values), max(values) - min(values)
-        return MetricLimit(worst, spread, worst + SMOKE_BASELINE_SPREAD_FACTOR * spread)
+        tolerance = max(SMOKE_BASELINE_SPREAD_FACTOR * spread, metric.floor)
+        return MetricLimit(worst, spread, tolerance, worst + tolerance)
 
 
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -354,13 +374,13 @@ def _regression_failures(result: SmokePhaseResult, baseline: PhaseBaseline | Non
     seeds = ", ".join(str(seed.seed) for seed in baseline.seeds)
     failures: list[str] = []
     for metric in GATED_METRICS:
-        worst, spread, limit = baseline.limit(metric)
+        worst, spread, _, limit = baseline.limit(metric)
         value = metric.of(result)
         if value > limit:
             failures.append(
                 f"{metric.name} {metric.show(value)} is over the baseline limit "
-                f"{metric.show(limit)}: worst {metric.show(worst)} plus "
-                f"{SMOKE_BASELINE_SPREAD_FACTOR:g} times the spread {metric.show(spread)}, "
-                f"seeds {seeds}"
+                f"{metric.show(limit)}: worst {metric.show(worst)} plus the larger of "
+                f"{SMOKE_BASELINE_SPREAD_FACTOR:g} times the spread {metric.show(spread)} and the "
+                f"floor {metric.show(metric.floor)}, seeds {seeds}"
             )
     return failures

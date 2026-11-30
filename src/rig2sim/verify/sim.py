@@ -193,14 +193,14 @@ def run_sim(*, seed: int, baseline_reason: str | None) -> int:
             f"## SmokeTest, seed {each}",
             "",
             "| Phase | Blowup | Link speed max | Joint drift max | Limit overshoot max (flips) | "
-            "Penetration max: deepest contact | Depth over the thinner Collider's thickness, max | "
-            "Settled Link speed | Result |",
+            "Penetration max, share of the thinner Collider's thickness | "
+            "Deepest contact in mm, not judged | Settled Link speed | Result |",
             "| :--- | :--- | ---: | ---: | ---: | :--- | :--- | ---: | :--- |",
             *(
                 f"| {r.phase} | {'yes' if r.non_finite else 'none'} | "
                 f"{r.max_link_speed_m_s:.3g} m/s | {math.degrees(r.max_joint_drift_rad):.3g} deg | "
                 f"{math.degrees(r.max_limit_overshoot_rad):.3g} deg ({r.rotation_vector_flips}) | "
-                f"{r.max_penetration_m * 1000:.4g} mm: {_deepest(r)} | {_thickness(r)} | "
+                f"{_thickness(r)} | {r.max_penetration_m * 1000:.4g} mm: {_deepest(r)} | "
                 f"{r.settled_link_speed_m_s:.3g} m/s | "
                 f"{_verdict(r.phase, failures[(r.seed, r.phase)])} |"
                 for r in results
@@ -212,11 +212,12 @@ def run_sim(*, seed: int, baseline_reason: str | None) -> int:
         "## Regression gate",
         "",
         "Her value against her baseline (perf/smoke-baseline.jsonl): the limit is the worst over "
-        f"its seeds plus {SMOKE_BASELINE_SPREAD_FACTOR:g} times their spread. The stock body on "
-        "the same test is shown, never judged.",
+        f"its seeds plus the larger of {SMOKE_BASELINE_SPREAD_FACTOR:g} times their spread and "
+        "the metric's floor. Penetration is a share of the thinner Collider's full thickness. The "
+        "stock body on the same test is shown, never judged.",
         "",
-        "| Seed | Phase | Metric | PhysicsProxy | Limit: worst + "
-        f"{SMOKE_BASELINE_SPREAD_FACTOR:g} times the spread | Stock body |",
+        "| Seed | Phase | Metric | PhysicsProxy | Limit: worst + the larger of "
+        f"{SMOKE_BASELINE_SPREAD_FACTOR:g} times the spread and the floor | Stock body |",
         "| ---: | :--- | :--- | ---: | :--- | ---: |",
         *(
             f"| {r.seed} | {r.phase} | {metric.name} | {metric.show(metric.of(r))} | "
@@ -229,13 +230,14 @@ def run_sim(*, seed: int, baseline_reason: str | None) -> int:
         "## The stock body on the same tests (perf/stock-smoke.jsonl), never judged",
         "",
         "| Seed | Phase | Blowup | Link speed max | Limit overshoot max (flips) | "
-        "Penetration max: deepest contact | Depth over the thinner Collider's thickness, max |",
+        "Penetration max, share of the thinner Collider's thickness | "
+        "Deepest contact in mm, not judged |",
         "| ---: | :--- | :--- | ---: | ---: | :--- | :--- |",
         *(
             f"| {r.seed} | {r.phase} | {'yes' if r.non_finite else 'none'} | "
             f"{r.max_link_speed_m_s:.3g} m/s | "
             f"{math.degrees(r.max_limit_overshoot_rad):.3g} deg ({r.rotation_vector_flips}) | "
-            f"{r.max_penetration_m * 1000:.4g} mm: {_deepest(r)} | {_thickness(r)} |"
+            f"{_thickness(r)} | {r.max_penetration_m * 1000:.4g} mm: {_deepest(r)} |"
             for r in stock.values()
         ),
         "",
@@ -275,11 +277,14 @@ def _seeds(seeds: tuple[int, ...]) -> str:
 def _limit(baseline: PhaseBaseline | None, metric: GatedMetric) -> str:
     if baseline is None:
         return "no baseline"
-    worst, spread, limit = baseline.limit(metric)
-    return (
-        f"{metric.show(limit)}: {metric.show(worst)} + {SMOKE_BASELINE_SPREAD_FACTOR:g} times "
-        f"{metric.show(spread)} (seeds {_seeds(tuple(seed.seed for seed in baseline.seeds))})"
+    worst, spread, tolerance, limit = baseline.limit(metric)
+    rule = (
+        f"{SMOKE_BASELINE_SPREAD_FACTOR:g} times {metric.show(spread)}"
+        if tolerance > metric.floor
+        else f"the floor {metric.show(metric.floor)}"
     )
+    seeds = _seeds(tuple(seed.seed for seed in baseline.seeds))
+    return f"{metric.show(limit)}: {metric.show(worst)} + {rule} (seeds {seeds})"
 
 
 def _thickness(result: SmokePhaseResult) -> str:

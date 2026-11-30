@@ -35,6 +35,7 @@ from rig2sim.core.smoke_gate import (
     PhaseBaseline,
     SmokeBaseline,
     StockSmokeRecord,
+    absolute_failures,
     append_record,
     find_baseline,
     judge,
@@ -46,6 +47,8 @@ from rig2sim.core.smoke_gate import (
 from rig2sim.core.stack import load_stack_pin
 from rig2sim.core.thresholds import (
     RANDOM_ACTION_MAX_LINK_SPEED_M_S,
+    SMOKE_BASELINE_OVERSHOOT_FLOOR_RAD,
+    SMOKE_BASELINE_PENETRATION_FLOOR,
     ZERO_G_MAX_LINK_SPEED_M_S,
 )
 from rig2sim.verify.repo import CONFIG, STACK_TOML
@@ -227,8 +230,8 @@ def result(**changes: Any) -> SmokePhaseResult:
         "thickness_by_link_m": {"right_hand": 0.048, "right_foot": 0.06},
         "max_penetration_m": 0.03,
         "deepest_contact": ("right_foot", "ground", 2.0, 40),
-        "max_thickness_share": 0.5,
-        "thickness_contact": ("right_foot", "ground", 0.03, 40),
+        "max_thickness_share": 0.25,
+        "thickness_contact": ("right_foot", "ground", 0.015, 40),
         "settled_link_speed_m_s": 0.001,
         "contacts": 1000,
         "max_contacts_per_step": 3500,
@@ -243,12 +246,13 @@ def stock(**changes: Any) -> SmokePhaseResult:
 
 
 BASELINE_SEEDS = (1, 2, 3, 4, 5)
-BASELINE_PENETRATIONS_M = (32 / 1024, 40 / 1024, 36 / 1024, 34 / 1024, 35 / 1024)
-"""Binary fractions of a metre, so the sums below are exact: worst 40/1024, spread 8/1024, limit
-40/1024 + 2 * 8/1024 = 56/1024 m, 54.6875 mm."""
+BASELINE_SHARES = (32 / 128, 40 / 128, 36 / 128, 34 / 128, 35 / 128)
+"""Penetration as a share of the thinner Collider's thickness, in binary fractions so the sums
+below are exact: worst 40/128, spread 8/128, limit 40/128 + 2 * 8/128 = 56/128, 0.4375. Twice the
+spread is over the floor."""
 BASELINE_OVERSHOOTS_RAD = (1 / 64, 2 / 64, 3 / 64, 1.5 / 64, 2.5 / 64)
 """Worst 3/64, spread 2/64, limit 3/64 + 2 * 2/64 = 7/64 rad."""
-PENETRATION_LIMIT_M = 56 / 1024
+SHARE_LIMIT = 56 / 128
 OVERSHOOT_LIMIT_RAD = 7 / 64
 
 
@@ -259,14 +263,14 @@ def baseline_results(phase: str = "Drop", **changes: Any) -> list[SmokePhaseResu
                 {
                     "phase": phase,
                     "seed": seed,
-                    "max_penetration_m": penetration,
+                    "max_thickness_share": share,
                     "max_limit_overshoot_rad": overshoot,
                 }
                 | changes
             )
         )
-        for seed, penetration, overshoot in zip(
-            BASELINE_SEEDS, BASELINE_PENETRATIONS_M, BASELINE_OVERSHOOTS_RAD, strict=True
+        for seed, share, overshoot in zip(
+            BASELINE_SEEDS, BASELINE_SHARES, BASELINE_OVERSHOOTS_RAD, strict=True
         )
     ]
 
@@ -279,14 +283,16 @@ def smoke_baseline(reason: str = "her numbers at a12c55a", **changes: Any) -> Sm
     )
 
 
-def phase_baseline(phase: str = "Drop") -> PhaseBaseline:
+def phase_baseline(
+    phase: str = "Drop",
+    shares: tuple[float, ...] = BASELINE_SHARES,
+    overshoots: tuple[float, ...] = BASELINE_OVERSHOOTS_RAD,
+) -> PhaseBaseline:
     return PhaseBaseline(
         settings=settings_of(result(phase=phase)),
         seeds=tuple(
-            BaselineSeed(seed=seed, max_penetration_m=penetration, max_limit_overshoot_rad=over)
-            for seed, penetration, over in zip(
-                BASELINE_SEEDS, BASELINE_PENETRATIONS_M, BASELINE_OVERSHOOTS_RAD, strict=True
-            )
+            BaselineSeed(seed=seed, max_thickness_share=share, max_limit_overshoot_rad=over)
+            for seed, share, over in zip(BASELINE_SEEDS, shares, overshoots, strict=True)
         ),
     )
 
@@ -319,22 +325,47 @@ def test_a_drop_within_every_limit_passes() -> None:
     ],
 )
 def test_a_drop_over_one_absolute_limit_fails_on_it(change: dict[str, Any], failure: str) -> None:
-    failures = judge(result(**change), phase_baseline())
+    failures = absolute_failures(result(**change))
     assert len(failures) == 1, failures
     assert failures[0].startswith(failure)
 
 
 def test_the_baseline_limit_is_the_worst_plus_twice_the_spread() -> None:
     baseline = phase_baseline()
-    assert baseline.limit(metric("Penetration")) == (40 / 1024, 8 / 1024, PENETRATION_LIMIT_M)
-    assert baseline.limit(metric("limit overshoot")) == (3 / 64, 2 / 64, OVERSHOOT_LIMIT_RAD)
+    assert baseline.limit(metric("Penetration")) == (40 / 128, 8 / 128, 16 / 128, SHARE_LIMIT)
+    assert baseline.limit(metric("limit overshoot")) == (
+        3 / 64,
+        2 / 64,
+        4 / 64,
+        OVERSHOOT_LIMIT_RAD,
+    )
+
+
+def test_seeds_that_agree_get_the_floor_as_their_tolerance() -> None:
+    agreeing = phase_baseline(shares=(0.5,) * 5, overshoots=(0.01,) * 5)
+    share = agreeing.limit(metric("Penetration"))
+    overshoot = agreeing.limit(metric("limit overshoot"))
+    assert share == (
+        0.5,
+        0.0,
+        SMOKE_BASELINE_PENETRATION_FLOOR,
+        0.5 + SMOKE_BASELINE_PENETRATION_FLOOR,
+    )
+    assert overshoot.limit == 0.01 + SMOKE_BASELINE_OVERSHOOT_FLOOR_RAD
+    assert judge(result(max_thickness_share=0.5, max_limit_overshoot_rad=0.01), agreeing) == []
+    failures = judge(result(max_thickness_share=0.56, max_limit_overshoot_rad=0.01), agreeing)
+    assert failures == [
+        "Penetration 0.56 of a thickness is over the baseline limit 0.55 of a thickness: worst 0.5 "
+        "of a thickness plus the larger of 2 times the spread 0 of a thickness and the floor 0.05 "
+        "of a thickness, seeds 1, 2, 3, 4, 5"
+    ]
 
 
 @pytest.mark.parametrize("phase", ["Drop", "RandomAction"])
 def test_penetration_and_overshoot_may_reach_the_baseline_limit(phase: str) -> None:
     at_the_limit = result(
         phase=phase,
-        max_penetration_m=PENETRATION_LIMIT_M,
+        max_thickness_share=SHARE_LIMIT,
         max_limit_overshoot_rad=OVERSHOOT_LIMIT_RAD,
     )
     assert judge(at_the_limit, phase_baseline(phase)) == []
@@ -344,9 +375,9 @@ def test_penetration_and_overshoot_may_reach_the_baseline_limit(phase: str) -> N
     ("change", "failure", "parts"),
     [
         (
-            {"max_penetration_m": PENETRATION_LIMIT_M + 1e-6},
-            "Penetration 54.69 mm is over the baseline limit 54.69 mm",
-            ("worst 39.06 mm", "spread 7.812 mm"),
+            {"max_thickness_share": SHARE_LIMIT + 1e-6},
+            "Penetration 0.4375 of a thickness is over the baseline limit 0.4375 of a thickness",
+            ("worst 0.3125 of", "spread 0.0625 of"),
         ),
         (
             {"max_limit_overshoot_rad": OVERSHOOT_LIMIT_RAD + 1e-6},
@@ -416,12 +447,12 @@ def test_a_baseline_line_holds_the_gated_values_per_seed_and_no_geometry(tmp_pat
     assert load_baselines(path) == [baseline]
     line = path.read_text(encoding="utf-8")
     assert "right_foot" not in line
-    assert "thickness" not in line
+    assert "thickness_by_link" not in line
     stored = json.loads(line)
     assert set(stored) == {"spec_hash", "code_hash", "stack", "reason", "phases"}
     for phase in stored["phases"]:
         for seed in phase["seeds"]:
-            assert set(seed) == {"seed", "max_penetration_m", "max_limit_overshoot_rad"}
+            assert set(seed) == {"seed", "max_thickness_share", "max_limit_overshoot_rad"}
 
 
 def test_a_baseline_is_found_by_spec_code_stack_and_settings_not_seed() -> None:
@@ -470,7 +501,7 @@ def test_random_action_has_its_own_speed_cap_and_no_settling() -> None:
 
 
 def test_a_collider_as_deep_as_its_full_thickness_has_not_passed_through() -> None:
-    assert judge(result(max_thickness_share=1.0), phase_baseline()) == []
+    assert absolute_failures(result(max_thickness_share=1.0)) == []
 
 
 def test_the_measured_phases_are_never_judged() -> None:
