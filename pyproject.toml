@@ -96,11 +96,11 @@ ban-relative-imports = "all"
 "omni.physics.tensors.impl".msg = "Removed. The PhysX tensor types live in omni.physics.tensors.api."
 
 # Strict where the code is plain Python. sim and blender import packages that exist only inside
-# their own interpreters, so the fast tier does not type-check them, nor the test that imports
-# sim's torch code (CI installs no torch).
+# their own interpreters, so the fast tier does not type-check them. The tests that import sim's
+# torch code are checked: CI installs CPU torch.
 [tool.pyright]
 include = ["src/rig2sim/core", "src/rig2sim/verify", "tests"]
-exclude = ["**/__pycache__", "tests/regressions/test_action_mapping.py"]
+exclude = ["**/__pycache__"]
 typeCheckingMode = "strict"
 pythonVersion = "3.12"
 

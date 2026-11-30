@@ -6,17 +6,14 @@ shortened to at most 175 deg, short of the 180 deg flip of PhysX's rotation vect
 a target turned a shoulder's PD error around and spun the arm (tests/regressions/
 test_shoulder_spin.py replays that on the GPU).
 
-Offline, no Isaac Sim. torch comes with the sim dependency group, which CI never installs, so
-there it skips.
+Offline, no Isaac Sim. torch comes with the sim dependency group here, and CI installs CPU torch
+for this test.
 """
 
 import itertools
 import math
 
 import pytest
-
-pytest.importorskip("torch", reason="torch comes with the sim dependency group, not installed here")
-
 import torch
 
 from rig2sim.core.config import load_config
