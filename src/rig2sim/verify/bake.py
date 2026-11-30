@@ -51,9 +51,26 @@ from rig2sim.verify.repo import BUILD_DIR, CONFIG, PERF_HISTORY, REPO_ROOT, STAC
 from rig2sim.verify.simulator import TASKS, sim_environment, sync_sim_group
 from rig2sim.verify.train import FULL_RUN_ENV_STEPS
 
-TASK = "proxy"
-BAKE_DIR = BUILD_DIR / "bake"
-REPORT_DIR = BUILD_DIR / "report"
+M5_TASK = "proxy"
+"""The task `verify all` bakes: the Policy M5 was accepted with."""
+
+
+@dataclasses.dataclass(frozen=True)
+class BakeRun:
+    """Which task's final checkpoint is baked, and where its files go. The M5 task keeps
+    build/bake/ and build/report/; another task gets its own pair beside them."""
+
+    task: str
+
+    @property
+    def bake_dir(self) -> Path:
+        return BUILD_DIR / ("bake" if self.task == M5_TASK else f"bake-{self.task}")
+
+    @property
+    def report_dir(self) -> Path:
+        return BUILD_DIR / ("report" if self.task == M5_TASK else f"report-{self.task}")
+
+
 BAKE_SCRIPT = REPO_ROOT / "src" / "rig2sim" / "blender" / "bake.py"
 
 
@@ -78,10 +95,12 @@ def final_checkpoint(runs: Path) -> Path | None:
     return None
 
 
-def run_bake() -> int:
-    checkpoint = final_checkpoint(BUILD_DIR / "train" / TASK)
+def run_bake(task: str = M5_TASK) -> int:
+    run = BakeRun(task)
+    bake_dir = run.bake_dir
+    checkpoint = final_checkpoint(BUILD_DIR / "train" / task)
     if checkpoint is None:
-        print(f"FAIL: no full training run of {TASK} under build/train/{TASK}/")
+        print(f"FAIL: no full training run of {task} under build/train/{task}/")
         return 1
     spec = PhysicsProxySpec.model_validate_json(SPEC_FILE.read_text(encoding="utf-8"))
     if policy_spec_hash(checkpoint) != spec.spec_hash():
@@ -98,22 +117,22 @@ def run_bake() -> int:
     if drift:
         return 1
 
-    if BAKE_DIR.exists():
-        shutil.rmtree(BAKE_DIR)
-    BAKE_DIR.mkdir(parents=True)
+    if bake_dir.exists():
+        shutil.rmtree(bake_dir)
+    bake_dir.mkdir(parents=True)
     print(f"Rollout from {checkpoint.relative_to(REPO_ROOT).as_posix()}", flush=True)
-    rollout_file = BAKE_DIR / "rollout.npz"
+    rollout_file = bake_dir / "rollout.npz"
     if not run_logged(
         [
             sys.executable,
             *("-m", "rig2sim.sim.rollout"),
-            *("--task", TASKS[TASK].gym_id, "--algorithm", TASKS[TASK].algorithm),
+            *("--task", TASKS[task].gym_id, "--algorithm", TASKS[task].algorithm),
             *("--checkpoint", str(checkpoint.resolve()), "--pushes"),
-            *("--out", str(rollout_file), "--record", str(BAKE_DIR / "rollout.json")),
+            *("--out", str(rollout_file), "--record", str(bake_dir / "rollout.json")),
         ],
-        cwd=BAKE_DIR,
+        cwd=bake_dir,
         environment=environment,
-        log=BAKE_DIR / "rollout.log",
+        log=bake_dir / "rollout.log",
     ):
         print("FAIL: no Rollout was recorded")
         return 1
@@ -123,7 +142,7 @@ def run_bake() -> int:
         print("FAIL: the Rollout and the ReferenceMotion name different PhysicsProxySpecs (INV-09)")
         return 1
     record = RolloutRecord.model_validate_json(
-        (BAKE_DIR / "rollout.json").read_text(encoding="utf-8")
+        (bake_dir / "rollout.json").read_text(encoding="utf-8")
     )
     _print_rollout(record, rollout)
 
@@ -138,7 +157,7 @@ def run_bake() -> int:
         ("rollout", rollout, rest_frame_of(rollout_file)),
         ("reference", shown, None),
     ):
-        out = BAKE_DIR / name
+        out = bake_dir / name
         out.mkdir()
         plan = plan_bake(name, clip, skeleton, bone_map, config.proxy, spec, mesh, rest_frame)
         (out / "plan.json").write_text(plan.model_dump_json(), encoding="utf-8")
@@ -170,7 +189,7 @@ def run_bake() -> int:
             ]
         results[name] = (checks, chains_of_bake(out, plan, clip, spec))
 
-    if not _report(checkpoint, record, results, environment):
+    if not _report(run, checkpoint, record, results, environment):
         return 1
     failed = False
     for name, (checks, chains) in results.items():
@@ -182,7 +201,7 @@ def run_bake() -> int:
             failed |= bool(check.failures)
         for line in chain_lines(chains):
             print(line)
-    print(f"\nReport         {REPORT_DIR.relative_to(REPO_ROOT).as_posix()}/report.md")
+    print(f"\nReport         {run.report_dir.relative_to(REPO_ROOT).as_posix()}/report.md")
     print("VisualClipping is left to a review by eye of the clips; nothing here tests it.")
     print("FAIL" if failed else "PASS")
     return 1 if failed else 0
@@ -264,6 +283,7 @@ def _print_rollout(record: RolloutRecord, clip: Clip) -> None:
 
 
 def _report(
+    run: BakeRun,
     checkpoint: Path,
     record: RolloutRecord,
     results: dict[str, tuple[list[Check], tuple[Chain, ...]]],
@@ -271,52 +291,53 @@ def _report(
 ) -> bool:
     """build/report/: the asset report, the training curves, the perf records, the clips and
     report.md, which ties them together."""
-    if REPORT_DIR.exists():
-        shutil.rmtree(REPORT_DIR)
-    REPORT_DIR.mkdir(parents=True)
-    shutil.copy(INTAKE_DIR / "report.md", REPORT_DIR / "asset-report.md")
-    shutil.copy(PROXY_DIR / "report.md", REPORT_DIR / "proxy-report.md")
+    bake_dir, report_dir = run.bake_dir, run.report_dir
+    if report_dir.exists():
+        shutil.rmtree(report_dir)
+    report_dir.mkdir(parents=True)
+    shutil.copy(INTAKE_DIR / "report.md", report_dir / "asset-report.md")
+    shutil.copy(PROXY_DIR / "report.md", report_dir / "proxy-report.md")
     for name in results:
-        shutil.copy(BAKE_DIR / name / "clip.mp4", REPORT_DIR / f"{name}.mp4")
-    shutil.copy(BAKE_DIR / "rollout.json", REPORT_DIR / "rollout.json")
+        shutil.copy(bake_dir / name / "clip.mp4", report_dir / f"{name}.mp4")
+    shutil.copy(bake_dir / "rollout.json", report_dir / "rollout.json")
     tools = [
         (
             "rig2sim.sim.curves",
-            ("--run", str(checkpoint.parent.parent), "--out", str(REPORT_DIR / "curves.png")),
+            ("--run", str(checkpoint.parent.parent), "--out", str(report_dir / "curves.png")),
         ),
         (
             "rig2sim.sim.side_by_side",
             (
-                *("--left", str(REPORT_DIR / "rollout.mp4")),
-                *("--right", str(REPORT_DIR / "reference.mp4")),
-                *("--out", str(REPORT_DIR / "rollout-beside-reference.mp4")),
+                *("--left", str(report_dir / "rollout.mp4")),
+                *("--right", str(report_dir / "reference.mp4")),
+                *("--out", str(report_dir / "rollout-beside-reference.mp4")),
             ),
         ),
     ]
     for module, arguments in tools:
         if not run_logged(
             [sys.executable, "-m", module, *arguments],
-            cwd=REPORT_DIR,
+            cwd=report_dir,
             environment=environment,
-            log=BAKE_DIR / f"{module.rsplit('.', 1)[1]}.log",
+            log=bake_dir / f"{module.rsplit('.', 1)[1]}.log",
         ):
             print(f"FAIL: {module} wrote nothing")
             return False
-    records = perf_records(PERF_HISTORY.read_text(encoding="utf-8").splitlines())
-    (REPORT_DIR / "perf.jsonl").write_text(
+    records = perf_records(PERF_HISTORY.read_text(encoding="utf-8").splitlines(), run.task)
+    (report_dir / "perf.jsonl").write_text(
         "".join(entry.model_dump_json() + "\n" for entry in records.values()), encoding="utf-8"
     )
-    (REPORT_DIR / "report.md").write_text(
+    (report_dir / "report.md").write_text(
         render_report(checkpoint, record, results, records), encoding="utf-8", newline="\n"
     )
     return True
 
 
-def perf_records(lines: list[str]) -> dict[str, PerfRecord]:
-    """The newest PerfRecord of a full run of TASK, the one that trained the Policy, and the
-    newest of any run of TASK."""
+def perf_records(lines: list[str], task: str = M5_TASK) -> dict[str, PerfRecord]:
+    """The newest PerfRecord of a full run of `task`, the one that trained the Policy, and the
+    newest of any run of it."""
     records = [PerfRecord.model_validate_json(line) for line in lines if line.strip()]
-    ours = [entry for entry in records if entry.task == TASK]
+    ours = [entry for entry in records if entry.task == task]
     full = [entry for entry in ours if entry.num_envs * entry.timesteps >= FULL_RUN_ENV_STEPS]
     out: dict[str, PerfRecord] = {}
     if full:

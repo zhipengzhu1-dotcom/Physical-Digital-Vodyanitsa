@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from rig2sim.core.thresholds import SMOKE_BASELINE_SEEDS
-from rig2sim.verify.bake import run_bake
+from rig2sim.verify.bake import M5_TASK, run_bake
 from rig2sim.verify.evaluate import run_evaluate
 from rig2sim.verify.fast import run_fast
 from rig2sim.verify.sim import run_sim
@@ -111,10 +111,17 @@ def main() -> None:
     evaluate.add_argument("--task", choices=sorted(TASKS), required=True)
     evaluate.add_argument("--checkpoint", type=Path, required=True)
 
-    tiers.add_parser(
+    bake = tiers.add_parser(
         "bake",
         help="10 s Rollout with pushes from the final checkpoint, its Bake onto the VisualRig with "
         "SecondaryMotion, the 300-frame render beside the ReferenceMotion's, and build/report/.",
+    )
+    bake.add_argument(
+        "--task",
+        choices=sorted(name for name, task in TASKS.items() if task.on_proxy),
+        default=M5_TASK,
+        help="Whose final checkpoint to bake. Another task than M5's writes build/bake-<task>/ "
+        "and build/report-<task>/.",
     )
     tiers.add_parser("all", help="fast, sim, train --task proxy, then bake: M5's Done-when.")
 
@@ -122,7 +129,7 @@ def main() -> None:
     if arguments.tier == "all":
         sys.exit(run_all())
     if arguments.tier == "bake":
-        sys.exit(run_bake())
+        sys.exit(run_bake(arguments.task))
     if arguments.tier == "fast":
         sys.exit(run_fast())
     if arguments.tier == "sim":
