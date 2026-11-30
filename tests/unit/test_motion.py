@@ -12,6 +12,7 @@ from rig2sim.core import geometry as g
 from rig2sim.core.bone_map import propose_bone_map
 from rig2sim.core.config import load_config
 from rig2sim.core.motion import (
+    Adjustment,
     Clip,
     dof_velocities,
     motion_checks,
@@ -34,11 +35,17 @@ def proxy() -> PhysicsProxySpec:
 
 
 def stock_like(spec: PhysicsProxySpec, frames: list[dict[str, float]]) -> Clip:
-    """A 60 fps clip of the spec's own Links for these DOF values, torso 1 m up."""
+    """A 60 fps clip of the spec's own Links for these DOF values, the torso placed so that the
+    lowest sole stays where it is in the first frame, as a stock clip keeps a foot down."""
     dofs = tuple(rest_positions(spec))
     bodies = tuple(link.name for link in spec.links)
     poses = [
         link_poses(spec, values, ("torso", ((0.0, 0.0, 1.0), g.IDENTITY))) for values in frames
+    ]
+    soles = [min(sole_heights(spec, p).values()) for p in poses]
+    poses = [
+        {name: (g.add(at, (0.0, 0.0, soles[0] - sole)), turn) for name, (at, turn) in p.items()}
+        for p, sole in zip(poses, soles, strict=True)
     ]
     zero_dofs = tuple(tuple(0.0 for _ in dofs) for _ in frames)
     still = tuple(tuple(g.ORIGIN for _ in bodies) for _ in frames)
@@ -224,3 +231,39 @@ def test_a_knee_that_jumps_in_one_frame_fails_the_step_check() -> None:
     )
     failures = failures_of(broken(clip, dof_positions=popped), spec, stock, spec.spec_hash())
     assert "right_knee turns" in failures
+
+
+def bent_knee_failures(degrees: float, adjustments: tuple[Adjustment, ...]) -> str:
+    """The stock clip's frames with the right knee of frame 1 bent `degrees` further."""
+    spec = proxy()
+    stock = stock_like(spec, swaying(spec)).every(2)
+    frames = swaying(spec)
+    frames[2] = frames[2] | {"right_knee": frames[2]["right_knee"] + math.radians(degrees)}
+    clip = stock_like(spec, frames).every(2)
+    checks = motion_checks(clip, spec, spec.spec_hash(), stock, adjustments)
+    return "; ".join(failure for check in checks for failure in check.failures)
+
+
+def test_a_leg_the_ik_set_down_may_point_away_up_to_the_foot_contact_tolerance() -> None:
+    contact = (Adjustment(frame=1, joint="right_knee", reason="foot contact", amount_rad=0.2),)
+    assert "right_shin is" not in bent_knee_failures(15, contact)
+    assert "right_shin is 25.00 deg off" in bent_knee_failures(25, contact)
+    assert "right_shin is 15.00 deg off" in bent_knee_failures(15, ())
+
+
+def test_a_segment_a_limit_turned_may_point_away_by_the_turn_and_no_more() -> None:
+    limit = (Adjustment(frame=1, joint="right_knee", reason="joint limit", amount_rad=0.1),)
+    assert "right_shin is" not in bent_knee_failures(math.degrees(0.1), limit)
+    assert "right_shin is" in bent_knee_failures(math.degrees(0.1) + 1, limit)
+
+
+def test_a_root_that_jumps_in_one_frame_fails_the_root_step_check() -> None:
+    spec = proxy()
+    stock = stock_like(spec, swaying(spec)).every(2)
+    clip = run(spec, swaying(spec)).clip
+    moved = tuple(
+        tuple(g.add(p, (0.1, 0.0, 0.0)) if frame == 1 else p for p in row)
+        for frame, row in enumerate(clip.body_positions)
+    )
+    failures = failures_of(broken(clip, body_positions=moved), spec, stock, spec.spec_hash())
+    assert "torso moves 100.0 mm from frame 0 to 1" in failures

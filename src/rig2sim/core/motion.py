@@ -6,6 +6,7 @@ MotionLoader documents and the stock dance clip stores them, and core/units.py c
 `motion_checks` are the validators of CONTRACT.md M3 plus the user's three.
 """
 
+import itertools
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -33,7 +34,9 @@ from rig2sim.core.stack import Frozen
 from rig2sim.core.thresholds import (
     GROUND_TOLERANCE_M,
     MOTION_DIRECTION_TOLERANCE_RAD,
+    MOTION_FOOT_CONTACT_DIRECTION_TOLERANCE_RAD,
     MOTION_LIMIT_TOLERANCE_RAD,
+    MOTION_ROOT_STEP_MARGIN_M,
     MOTION_STEP_EXCESS_RAD,
     MOTION_VELOCITY_TOLERANCE,
 )
@@ -68,8 +71,8 @@ DOWNSTREAM: Final[dict[str, tuple[str, ...]]] = {
     },
 }
 """The segments whose direction a joint turns, by the joint's name: its own and those beyond it.
-The pelvis is the root and carries no joint. The direction check skips these segments in a
-frame where the joint was adjusted."""
+The pelvis is the root and carries no joint. In a frame where the joint was adjusted, the
+direction check holds these segments to a tolerance that allows for the adjustment."""
 
 
 @dataclass(frozen=True)
@@ -285,6 +288,7 @@ def motion_checks(
         _poses_follow_kinematics(clip, spec),
         _directions(clip, stock, adjustments),
         _steps(clip, stock),
+        _root_steps(clip, stock, spec.articulation_root),
         _no_penetration(clip, spec),
     )
 
@@ -430,36 +434,89 @@ def _poses_follow_kinematics(clip: Clip, spec: PhysicsProxySpec) -> Check:
     )
 
 
+def _direction_tolerances(
+    adjustments: Sequence[Adjustment],
+) -> tuple[dict[tuple[int, str], float], set[tuple[int, str]]]:
+    """How far each adjusted segment may point from the stock clip's in each frame, by (frame,
+    segment). Where the leg IK set a foot down, foot contact wins over the direction, up to
+    MOTION_FOOT_CONTACT_DIRECTION_TOLERANCE_RAD. Elsewhere a joint limit or clearance turned the
+    joints moving the segment by known amounts, and a rotation-vector change of size a turns a
+    segment by at most a, so the segment may point the base tolerance plus their sum away. Also
+    returns the (frame, segment) pairs the leg IK set."""
+    contact: set[tuple[int, str]] = set()
+    turned: dict[tuple[int, str], float] = {}
+    for adjustment in adjustments:
+        for segment in DOWNSTREAM[adjustment.joint]:
+            key = (adjustment.frame, segment)
+            if adjustment.reason == "foot contact":
+                contact.add(key)
+            else:
+                turned[key] = turned.get(key, 0.0) + adjustment.amount_rad
+    tolerances = {key: MOTION_DIRECTION_TOLERANCE_RAD + amount for key, amount in turned.items()}
+    return tolerances | dict.fromkeys(contact, MOTION_FOOT_CONTACT_DIRECTION_TOLERANCE_RAD), contact
+
+
 def _directions(clip: Clip, stock: Clip, adjustments: Sequence[Adjustment]) -> Check:
-    skipped = {
-        (adjustment.frame, segment)
-        for adjustment in adjustments
-        for segment in DOWNSTREAM[adjustment.joint]
-    }
+    tolerances, contact_keys = _direction_tolerances(adjustments)
+    contact: list[float] = []
+    failures: list[str] = []
     worst = (0.0, "", 0)
-    compared = 0
     for frame in range(clip.frames):
         hers, theirs = poses_of(clip, frame), poses_of(stock, frame)
         for link, (child, _) in STOCK_SEGMENTS.items():
-            if (frame, link) in skipped:
-                continue
             mine = g.unit(g.sub(hers[child][0], hers[link][0]))
             stock_way = g.unit(g.sub(theirs[child][0], theirs[link][0]))
             angle = math.acos(max(-1.0, min(1.0, g.dot(mine, stock_way))))
-            compared += 1
-            worst = max(worst, (angle, link, frame))
-    tolerance = math.degrees(MOTION_DIRECTION_TOLERANCE_RAD)
+            tolerance = tolerances.get((frame, link), MOTION_DIRECTION_TOLERANCE_RAD)
+            if (frame, link) in contact_keys:
+                contact.append(angle)
+            elif (frame, link) not in tolerances:
+                worst = max(worst, (angle, link, frame))
+            if angle > tolerance and len(failures) < 5:
+                failures.append(
+                    f"{link} is {math.degrees(angle):.2f} deg off the stock clip's at frame "
+                    f"{frame}, tolerance {math.degrees(tolerance):.2f} deg"
+                )
+    ranked = sorted(contact)
+
+    def quantile(share: float) -> float:
+        return math.degrees(ranked[min(len(ranked) - 1, int(share * len(ranked)))]) if ranked else 0
+
     return Check(
         name="each limb segment points the stock clip's way",
-        measured=f"{compared} segment-frames compared, {len(skipped)} skipped as adjusted; "
-        f"largest angle {math.degrees(worst[0]):.3f} deg ({worst[1]}, frame {worst[2]}), "
-        f"tolerance {tolerance:g} deg",
-        failures=()
-        if worst[0] <= MOTION_DIRECTION_TOLERANCE_RAD
-        else (
-            f"{worst[1]} is {math.degrees(worst[0]):.2f} deg off the stock clip's at frame "
-            f"{worst[2]}",
-        ),
+        measured=f"unadjusted: largest {math.degrees(worst[0]):.3f} deg ({worst[1]}, frame "
+        f"{worst[2]}), tolerance {math.degrees(MOTION_DIRECTION_TOLERANCE_RAD):g} deg; "
+        f"{len(tolerances) - len(contact)} segment-frames turned by a limit or clearance, held "
+        f"to the tolerance plus the turn; {len(contact)} leg segment-frames the IK set a foot "
+        f"down in: median {quantile(0.5):.2f}, p90 {quantile(0.9):.2f}, p99 {quantile(0.99):.2f}, "
+        f"largest {quantile(1.0):.2f} deg, tolerance "
+        f"{math.degrees(MOTION_FOOT_CONTACT_DIRECTION_TOLERANCE_RAD):g} deg",
+        failures=tuple(failures),
+    )
+
+
+def _root_steps(clip: Clip, stock: Clip, root: str) -> Check:
+    """The root Link moves no further between two frames than the stock clip's root at its
+    largest, plus MOTION_ROOT_STEP_MARGIN_M."""
+
+    def steps(motion: Clip) -> list[float]:
+        index = motion.body_names.index(root)
+        path = [row[index] for row in motion.body_positions]
+        return [g.norm(g.sub(b, a)) for a, b in itertools.pairwise(path)]
+
+    hers, theirs = steps(clip), steps(stock)
+    allowed = max(theirs) + MOTION_ROOT_STEP_MARGIN_M
+    frame = max(range(len(hers)), key=lambda i: hers[i])
+    return Check(
+        name="the root moves no further in one frame than the stock clip's root",
+        measured=f"largest step {hers[frame] * 1000:.1f} mm (frames {frame} to {frame + 1}); the "
+        f"stock root's largest {max(theirs) * 1000:.1f} mm, allowed {allowed * 1000:.1f} mm",
+        failures=tuple(
+            f"{root} moves {step * 1000:.1f} mm from frame {i} to {i + 1}, more than "
+            f"{allowed * 1000:.1f} mm"
+            for i, step in enumerate(hers)
+            if step > allowed
+        )[:5],
     )
 
 

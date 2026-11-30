@@ -122,6 +122,16 @@ MOTION_DIRECTION_TOLERANCE_RAD: Final = math.radians(0.5)
 """M3: how far a limb segment of the ReferenceMotion may point from the stock clip's segment in
 the same frame. The two share DOF values and zero pose, so they agree to the stock clip's own
 consistency: its body rotations match its DOF values within 0.05 deg."""
+MOTION_FOOT_CONTACT_DIRECTION_TOLERANCE_RAD: Final = math.radians(20)
+"""M3: in a frame where the leg IK turned a hip, knee or ankle to set a foot down, how far that
+leg's thigh and shin may point from the stock clip's. Foot contact wins over direction (user,
+2026-11-29). Measured on the ReferenceMotion of the stock dance clip, 734 such segment-frames:
+median 2.5, p90 8.6, p99 12.8, largest 15.8 deg (right shin, frame 214); times 1.25, rounded up.
+Evidence: build/checks/m35/housekeeping/measure.py."""
+MOTION_ROOT_STEP_MARGIN_M: Final = 0.005
+"""M3: how much further the ReferenceMotion's root may move between two frames than the stock
+clip's root at its largest. Guessed. Her largest step is 38.9 mm against the stock's 39.8 mm; a
+root height that jumped with foot contact would add centimetres in one frame."""
 
 PENETRATION_BASE_M: Final = 0.01
 PENETRATION_SPEED_FACTOR: Final = 0.26
