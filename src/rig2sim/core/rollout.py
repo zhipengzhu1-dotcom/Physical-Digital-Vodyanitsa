@@ -179,7 +179,8 @@ class TrackingError(Frozen):
     the style ends up from the choreography."""
 
     frames: PositiveInt
-    """Frames compared: the shorter of the two."""
+    """Frames compared: the clip's from `first`, or its frame 1, to `stop` or the shorter clip's
+    end."""
     mean_joint_error_rad: NonNegativeFloat
     """The absolute difference of DOF positions, averaged over the DOFs and the frames."""
     worst_frame_joint_error_rad: NonNegativeFloat
