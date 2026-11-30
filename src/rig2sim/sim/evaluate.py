@@ -68,6 +68,7 @@ def main() -> None:
     env_cfg.seed = EVALUATION_SEED
     env_cfg.early_termination = False
     env_cfg.episode_length_s = 2 * EVALUATION_SECONDS
+    env_cfg.reset_lift_m = 0.0
     agent_cfg["trainer"]["close_environment_at_exit"] = False
     agent_cfg["agent"]["experiment"]["write_interval"] = 0
     agent_cfg["agent"]["experiment"]["checkpoint_interval"] = 0

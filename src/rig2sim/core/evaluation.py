@@ -23,7 +23,8 @@ push after a new draw from it (CONTRACT.md M4: every 2 to 4 s)."""
 
 INITIAL_STATE_RULE: Final = (
     "Env i of N starts from the task's ReferenceMotion at time i*T/N, where T is the motion's "
-    "length, in the pose and velocities the task's own reset takes from that time."
+    "length, in the pose and velocities the task's own reset takes from that time, standing on "
+    "the ground: the 0.15 m the task lifts the body by at a reset in training is left out."
 )
 UPRIGHT_RULE: Final = (
     "An env counts as upright when the task's reference body stays at or above the task's "
