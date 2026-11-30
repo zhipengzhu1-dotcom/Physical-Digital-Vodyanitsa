@@ -78,6 +78,7 @@ def reference_motion_holds() -> bool:
         source_fps=stock.fps,
         fps=result.clip.fps,
         frames=result.clip.frames,
+        dance_frames=result.clip.dance_frames or result.clip.frames,
         adjustments=result.adjustments,
         double_support_frames=result.double_support_frames,
         double_support_kept=result.double_support_kept,
@@ -96,7 +97,10 @@ def reference_motion_holds() -> bool:
         for failure in check.failures:
             print(f"      {failure}")
     _print_adjustments(record)
-    print(f"Motion       {MOTION_FILE.relative_to(REPO_ROOT).as_posix()}, {clip.frames} frames")
+    print(
+        f"Motion       {MOTION_FILE.relative_to(REPO_ROOT).as_posix()}, {clip.frames} frames: "
+        f"the dance's {record.dance_frames}, then the ending's {clip.frames - record.dance_frames}"
+    )
     replayed = replay_holds(spec, clip, record)
     return replayed and not any(check.failures for check in checks)
 
@@ -132,6 +136,7 @@ def read_clip(path: Path) -> tuple[Clip, str | None]:
         fps = int(data["fps"])
         dof_names = tuple(str(name) for name in data["dof_names"])
         body_names = tuple(str(name) for name in data["body_names"])
+        dance_frames = int(data["dance_frames"]) if "dance_frames" in data.files else None
 
     def vectors(rows: list[list[list[float]]]) -> tuple[tuple[g.Vector, ...], ...]:
         return tuple(tuple((v[0], v[1], v[2]) for v in row) for row in rows)
@@ -148,11 +153,13 @@ def read_clip(path: Path) -> tuple[Clip, str | None]:
         ),
         body_linear_velocities=vectors(arrays["body_linear_velocities"]),
         body_angular_velocities=vectors(arrays["body_angular_velocities"]),
+        dance_frames=dance_frames,
     ), spec_hash
 
 
 def write_clip(path: Path, clip: Clip, spec_hash: str) -> None:
-    """In the stock clip's dtypes, with rotations scalar first, and the spec hash beside."""
+    """In the stock clip's dtypes, with rotations scalar first, and the spec hash beside, and
+    the dance's frame count where an ending follows them."""
     payload: dict[str, Any] = {
         name: np.asarray(getattr(clip, name), dtype=np.float32) for name in FIELDS
     }
@@ -166,6 +173,8 @@ def write_clip(path: Path, clip: Clip, spec_hash: str) -> None:
         "body_names": np.array(clip.body_names),
         "spec_hash": np.array(spec_hash),
     }
+    if clip.dance_frames is not None:
+        payload["dance_frames"] = np.int64(clip.dance_frames)
     with path.open("wb") as file:
         np.savez(file, **payload)
 

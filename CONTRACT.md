@@ -66,6 +66,7 @@ The `VisualRig` is a skinned mesh. Isaac Lab simulates articulated rigid bodies.
 - Write a kinematic replay clip of the `PhysicsProxy` for review by eye.
 - **Done-when**: `uv run verify fast` validates the clip and the replay clip exists.
 - Changed on 2026-11-29 by the user: foot contact wins over leg directions. Where the leg IK set a foot down, the leg's segments stay within a stated tolerance of the stock's, set from the measured maximum with margin. The root moves no further in one frame than the stock root's largest step plus a margin.
+- Changed on 2026-11-30 by the user: a `ReferenceMotion` ends with a 1 s blend from its last frame to a two-foot stand, held for the evaluator's 10 s window. The direction check compares the dance with the stock clip's frames. The ending has its own check, and the step, root step, limit, ground and `Penetration` checks cover every frame.
 
 ### M3.5. A task we own
 - Copy the stock AMP env into `src/rig2sim/sim/`, keeping its BSD-3 header.

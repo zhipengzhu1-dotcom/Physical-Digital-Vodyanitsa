@@ -12,6 +12,8 @@ from rig2sim.core import geometry as g
 from rig2sim.core.bone_map import propose_bone_map
 from rig2sim.core.config import load_config
 from rig2sim.core.motion import (
+    ENDING_BLEND_FRAMES,
+    ENDING_HOLD_FRAMES,
     Adjustment,
     Clip,
     dof_velocities,
@@ -19,6 +21,7 @@ from rig2sim.core.motion import (
     no_penetration,
     overlaps,
     poses_of,
+    sole_corner_heights,
     sole_heights,
 )
 from rig2sim.core.proxy import build_proxy
@@ -88,18 +91,61 @@ def swaying(spec: PhysicsProxySpec) -> list[dict[str, float]]:
 def test_the_clip_runs_at_the_control_rate_with_her_lowest_sole_on_the_ground() -> None:
     spec = proxy()
     result = run(spec, swaying(spec))
-    assert (result.clip.fps, result.clip.frames) == (30, 3)
+    assert (result.clip.fps, result.clip.dance_frames) == (30, 3)
     for frame in range(result.clip.frames):
         soles = sole_heights(spec, poses_of(result.clip, frame))
         assert min(soles.values()) == pytest.approx(0.0, abs=1e-12)
 
 
+def settling(spec: PhysicsProxySpec) -> list[dict[str, float]]:
+    """The sway, come to rest at its end. The sway stops at its fastest, and the blend that
+    carries its knee on at 6 rad/s moves the root faster than the still stock root ever does."""
+    frames = swaying(spec)
+    return frames + frames[-1:] * 2
+
+
 def test_a_retargeted_clip_passes_every_validator() -> None:
     spec = proxy()
-    stock = stock_like(spec, swaying(spec))
-    result = run(spec, swaying(spec))
+    stock = stock_like(spec, settling(spec))
+    result = run(spec, settling(spec))
     checks = motion_checks(result.clip, spec, spec.spec_hash(), stock.every(2), result.adjustments)
     assert [failure for check in checks for failure in check.failures] == []
+
+
+def test_the_dance_ends_in_a_blend_to_a_two_foot_stand_held_for_the_evaluators_window() -> None:
+    spec = proxy()
+    clip = run(spec, swaying(spec)).clip
+    assert clip.dance_frames is not None
+    stand = clip.dance_frames + ENDING_BLEND_FRAMES - 1
+    assert clip.frames == stand + 1 + ENDING_HOLD_FRAMES
+    corners = sole_corner_heights(spec, poses_of(clip, stand))
+    assert max(abs(height) for heights in corners.values() for height in heights) < 1e-9
+    assert set(clip.dof_positions[stand:]) == {clip.dof_positions[stand]}
+    assert set(clip.body_positions[stand:]) == {clip.body_positions[stand]}
+
+
+def test_the_blend_leaves_the_dance_at_the_rate_of_its_last_step() -> None:
+    """The sway is at its fastest in its last frame; the ending carries it on, then stops."""
+    spec = proxy()
+    clip = run(spec, swaying(spec)).clip
+    assert clip.dance_frames is not None
+    before, last, after = clip.dof_positions[clip.dance_frames - 2 : clip.dance_frames + 1]
+    moving = [i for i, (a, b) in enumerate(zip(before, last, strict=True)) if abs(b - a) > 0.05]
+    assert moving
+    for i in moving:
+        assert after[i] - last[i] == pytest.approx(last[i] - before[i], rel=0.15)
+
+
+def test_a_clip_with_no_ending_or_a_stand_that_moves_fails() -> None:
+    spec = proxy()
+    stock = stock_like(spec, swaying(spec)).every(2)
+    clip = run(spec, swaying(spec)).clip
+    hash_ = spec.spec_hash()
+    assert "the clip has no ending" in failures_of(stock, spec, stock, hash_)
+    shifted = (*clip.dof_positions[:-1], tuple(v + 0.01 for v in clip.dof_positions[-1]))
+    assert "the stand moves by" in failures_of(
+        broken(clip, dof_positions=shifted), spec, stock, hash_
+    )
 
 
 def test_a_value_past_a_stock_limit_is_clamped_and_reported() -> None:

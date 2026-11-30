@@ -15,6 +15,16 @@ DOF values carry over, with three changes:
 The root, the torso, takes the stock torso's rotation and its horizontal travel scaled by leg
 length. Its height puts her lowest sole on the ground in every frame: the stock clip always has a
 foot down, but its soles sit 2 to 9 cm under the ground by the stock humanoid's foot box.
+
+The ending follows the dance (core/motion.py). The stand has every DOF at zero, her feet a hip's
+width apart and flat, with each shoulder abducted by the smallest angle that clears the body, as
+above. It faces where the dance's root faces at its last frame, turned on by a third of the turn
+its spin would make in the blend, and its feet's midpoint is the last frame's. The blend is a
+cubic Hermite curve in each DOF value, in the root's rotation vector from its last rotation and in
+its horizontal place: each starts at its value and rate in the dance's last frame, the rate over
+the last step, and comes to rest at the stand's. A DOF the curve takes past a limit is clamped to
+it. The extra third makes the curve of the heading slow down without turning back. Each frame's
+height puts her lowest sole on the ground, as in the dance.
 """
 
 import math
@@ -24,6 +34,8 @@ from typing import Final
 from rig2sim.core import geometry as g
 from rig2sim.core.motion import (
     CONTROL_RATE_HZ,
+    ENDING_BLEND_FRAMES,
+    ENDING_HOLD_FRAMES,
     Adjustment,
     Clip,
     angular_velocity,
@@ -40,6 +52,8 @@ BODY: Final = ("pelvis", "torso", "right_thigh", "left_thigh")
 """Clearance keeps each arm off these: the hips, which are the pelvis and the tops of the
 thighs, and the torso. An upper arm and the torso are joined, so that pair is left out."""
 FORWARD: Final[g.Vector] = (1.0, 0.0, 0.0)
+"""Her facing direction at the zero pose."""
+UP: Final[g.Vector] = (0.0, 0.0, 1.0)
 SCAN_STEP_RAD: Final = math.radians(1)
 MAX_ABDUCTION_RAD: Final = math.radians(90)
 CLEARANCE_SEARCH_M: Final = 0.05
@@ -195,8 +209,13 @@ def retarget(
             kept += all(hers[side] <= STANCE_BAND_M for side in standing)
         positions.append(tuple(smoothed[name] for name in source.dof_names))
         frames.append(poses)
+    ending_positions, ending_frames = _ending(
+        spec, source.dof_names, positions, frames, source.fps, clearance_m
+    )
     return Retargeted(
-        clip=_with_velocities(source, positions, frames),
+        clip=_with_velocities(
+            source, positions + ending_positions, frames + ending_frames, len(positions)
+        ),
         adjustments=tuple(adjustments),
         double_support_frames=double,
         double_support_kept=kept,
@@ -205,6 +224,86 @@ def retarget(
         horizontal_scale=scale,
         closest_arm_to_body_m=closest,
     )
+
+
+def _ending(
+    spec: PhysicsProxySpec,
+    names: tuple[str, ...],
+    positions: list[tuple[float, ...]],
+    frames: list[dict[str, g.Pose]],
+    fps: int,
+    clearance_m: float,
+) -> tuple[list[tuple[float, ...]], list[dict[str, g.Pose]]]:
+    """The ending's frames, after the dance's last."""
+    root = spec.articulation_root
+    dofs = {dof.name: dof for link in spec.links if link.joint for dof in link.joint.dofs}
+    seconds = ENDING_BLEND_FRAMES / fps
+    stand = dict.fromkeys(names, 0.0)
+    for side in ("right", "left"):
+        angle = _smallest_abduction(spec, stand, (root, (g.ORIGIN, g.IDENTITY)), side, clearance_m)
+        stand = _abducted(stand, side, angle)
+    last = dict(zip(names, positions[-1], strict=True))
+    previous = -2 if len(positions) > 1 else -1
+    rates = {
+        name: (now - before) * fps
+        for name, now, before in zip(names, positions[-1], positions[previous], strict=True)
+    }
+    (place, rotation), (place_before, rotation_before) = frames[-1][root], frames[previous][root]
+    velocity = g.scale(g.sub(place, place_before), fps)
+    spin = g.scale(g.rotation_vector(g.quat_multiply(g.conjugate(rotation_before), rotation)), fps)
+    facing = g.rotate_by(rotation, FORWARD)
+    heading = math.atan2(facing[1], facing[0]) + g.rotate_by(rotation, spin)[2] * seconds / 3
+    turned = g.from_axis_angle(UP, heading)
+    standing = link_poses(spec, stand, (root, (g.ORIGIN, turned)))
+    shift = g.sub(_feet_midpoint(frames[-1]), _feet_midpoint(standing))
+    target = g.rotation_vector(g.quat_multiply(g.conjugate(rotation), turned))
+    out_positions: list[tuple[float, ...]] = []
+    out_frames: list[dict[str, g.Pose]] = []
+    for frame in range(1, ENDING_BLEND_FRAMES + 1):
+        share = frame / ENDING_BLEND_FRAMES
+
+        def curve(start: float, rate: float, end: float, share: float = share) -> float:
+            return _hermite(start, rate * seconds, end, share)
+
+        values: dict[str, float] = {}
+        for name in names:
+            dof = dofs[name]
+            values[name] = min(
+                max(curve(last[name], rates[name], stand[name]), dof.lower), dof.upper
+            )
+        x, y, z = (curve(0.0, spin[axis], target[axis]) for axis in range(3))
+        horizontal = (
+            curve(place[0], velocity[0], shift[0]),
+            curve(place[1], velocity[1], shift[1]),
+        )
+        anchor = (
+            root,
+            (
+                (*horizontal, 0.0),
+                g.quat_multiply(rotation, g.from_rotation_vector((x, y, z))),
+            ),
+        )
+        poses = link_poses(spec, values, anchor)
+        out_positions.append(tuple(values[name] for name in names))
+        out_frames.append(_lifted(poses, -min(sole_heights(spec, poses).values())))
+    out_positions += [out_positions[-1]] * ENDING_HOLD_FRAMES
+    out_frames += [out_frames[-1]] * ENDING_HOLD_FRAMES
+    return out_positions, out_frames
+
+
+def _hermite(start: float, slope: float, end: float, share: float) -> float:
+    """The cubic from `start`, leaving it at `slope` per unit of `share`, to rest at `end`."""
+    return (
+        start
+        + (share - 2 * share**2 + share**3) * slope
+        + (3 * share**2 - 2 * share**3) * (end - start)
+    )
+
+
+def _feet_midpoint(poses: dict[str, g.Pose]) -> g.Vector:
+    """On the ground, midway between the two foot Links' origins."""
+    middle = g.scale(g.add(poses["right_foot"][0], poses["left_foot"][0]), 0.5)
+    return (middle[0], middle[1], 0.0)
 
 
 def _lifted(poses: dict[str, g.Pose], lift: float) -> dict[str, g.Pose]:
@@ -368,7 +467,10 @@ def _stock_soles(clip: Clip, frame: int, foot: Box) -> dict[str, float]:
 
 
 def _with_velocities(
-    source: Clip, positions: list[tuple[float, ...]], frames: list[dict[str, g.Pose]]
+    source: Clip,
+    positions: list[tuple[float, ...]],
+    frames: list[dict[str, g.Pose]],
+    dance_frames: int,
 ) -> Clip:
     fps = source.fps
     joint_rates = dof_velocities(source.dof_names, positions, fps)
@@ -398,4 +500,5 @@ def _with_velocities(
         body_angular_velocities=tuple(
             tuple(angular[b][f] for b in range(len(angular))) for f in range(count)
         ),
+        dance_frames=dance_frames,
     )

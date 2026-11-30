@@ -4,6 +4,10 @@ The file is the .npz the stock AMP task's MotionLoader reads, with the PhysicsPr
 it as well (INV-09). Inside core a clip is a `Clip`, with rotations XYZW; the file holds WXYZ, as
 MotionLoader documents and the stock dance clip stores them, and core/units.py converts.
 `motion_checks` are the validators of CONTRACT.md M3 plus the user's three.
+
+A ReferenceMotion is a dance and its ending (user, 2026-11-30): a 1 s blend from the dance's
+last frame to a two-foot stand, then the stand held for the evaluator's 10 s window. The clip
+names how many of its frames are the dance; the ending's follow them.
 """
 
 import itertools
@@ -15,6 +19,7 @@ from typing import Final, Literal
 from pydantic import NonNegativeFloat, NonNegativeInt, PositiveInt
 
 from rig2sim.core import geometry as g
+from rig2sim.core.evaluation import EVALUATION_SECONDS
 from rig2sim.core.intake import Check
 from rig2sim.core.proxy_spec import (
     STOCK_SEGMENTS,
@@ -46,6 +51,11 @@ from rig2sim.core.thresholds import (
 CONTROL_RATE_HZ: Final = 30
 """The stock task's control rate: a 1/60 s physics step and a decimation of 2. CONTRACT.md M3
 asks the clip's frame rate to equal it."""
+ENDING_BLEND_FRAMES: Final = CONTROL_RATE_HZ
+"""A ReferenceMotion's ending blends from the dance's last frame to the stand over these frames,
+1 s, the stand being the last of them."""
+ENDING_HOLD_FRAMES: Final = round(EVALUATION_SECONDS * CONTROL_RATE_HZ)
+"""Then it holds the stand for these frames, the evaluator's window."""
 
 FIELDS: Final = (
     "dof_positions",
@@ -90,6 +100,9 @@ class Clip:
     body_rotations: tuple[tuple[g.Quaternion, ...], ...]
     body_linear_velocities: tuple[tuple[g.Vector, ...], ...]
     body_angular_velocities: tuple[tuple[g.Vector, ...], ...]
+    dance_frames: int | None = None
+    """The frames of the dance, when the ending's follow them; None for a clip with no ending,
+    such as the stock clip or a Rollout."""
 
     @property
     def frames(self) -> int:
@@ -129,6 +142,8 @@ class ReferenceMotionRecord(Frozen):
     source_fps: PositiveInt
     fps: PositiveInt
     frames: PositiveInt
+    dance_frames: PositiveInt
+    """The ending's frames follow these."""
     adjustments: tuple[Adjustment, ...]
     double_support_frames: NonNegativeInt
     """Frames where both stock feet stand: each sole within 1 cm of that frame's lowest one."""
@@ -294,7 +309,7 @@ def motion_checks(
     stock: Clip,
     adjustments: Sequence[Adjustment],
 ) -> tuple[Check, ...]:
-    """The validators of a ReferenceMotion. `stock` is the stock clip at the same frames."""
+    """The validators of a ReferenceMotion. `stock` is the stock clip at the dance's frames."""
     shapes = _shapes(clip, spec)
     if shapes.failures:
         return (shapes,)
@@ -310,6 +325,53 @@ def motion_checks(
         _steps(clip, stock),
         _root_steps(clip, stock, spec.articulation_root),
         no_penetration(clip, spec),
+        _ends_in_a_stand(clip, spec),
+    )
+
+
+def _ends_in_a_stand(clip: Clip, spec: PhysicsProxySpec) -> Check:
+    """After the dance, ENDING_BLEND_FRAMES whose last is a stand with both soles flat on the
+    ground, then that stand held unchanged to the clip's end, for ENDING_HOLD_FRAMES."""
+    name = "ends in a 1 s blend to a two-foot stand, held for the evaluator's window"
+    if clip.dance_frames is None or clip.frames - clip.dance_frames < ENDING_BLEND_FRAMES:
+        return Check(name=name, measured="no ending", failures=("the clip has no ending",))
+    ending = clip.frames - clip.dance_frames
+    stand = clip.dance_frames + ENDING_BLEND_FRAMES - 1
+    held = max(
+        max(abs(a - b) for a, b in zip(row, clip.dof_positions[stand], strict=True))
+        for row in clip.dof_positions[stand:]
+    )
+    held = max(
+        held,
+        *(
+            _vectors_close(position, clip.body_positions[stand][index])
+            for row in clip.body_positions[stand:]
+            for index, position in enumerate(row)
+        ),
+    )
+    corners = [
+        height
+        for heights in sole_corner_heights(spec, poses_of(clip, stand)).values()
+        for height in heights
+    ]
+    failures: list[str] = []
+    if ending != ENDING_BLEND_FRAMES + ENDING_HOLD_FRAMES:
+        failures.append(
+            f"{ending} frames follow the dance, not {ENDING_BLEND_FRAMES} of blend and "
+            f"{ENDING_HOLD_FRAMES} of stand"
+        )
+    if held > 1e-6:
+        failures.append(f"the stand moves by {held:.2g} after the blend")
+    if max(abs(height) for height in corners) > GROUND_TOLERANCE_M:
+        failures.append(
+            f"a sole's corner is {max(corners, key=abs) * 1000:+.1f} mm off the ground in the stand"
+        )
+    return Check(
+        name=name,
+        measured=f"{ending} frames after the dance's {clip.dance_frames}; in the stand the soles' "
+        f"corners are at {min(corners) * 1000:+.1f} to {max(corners) * 1000:+.1f} mm, tolerance "
+        f"{GROUND_TOLERANCE_M * 1000:.0f} mm; held within {held:.1e}",
+        failures=tuple(failures),
     )
 
 
@@ -519,7 +581,7 @@ def _directions(clip: Clip, stock: Clip, adjustments: Sequence[Adjustment]) -> C
     contact: list[float] = []
     failures: list[str] = []
     worst = (0.0, "", 0)
-    for frame in range(clip.frames):
+    for frame in range(clip.dance_frames or clip.frames):
         hers, theirs = poses_of(clip, frame), poses_of(stock, frame)
         for link, (child, _) in STOCK_SEGMENTS.items():
             mine = g.unit(g.sub(hers[child][0], hers[link][0]))
@@ -541,7 +603,7 @@ def _directions(clip: Clip, stock: Clip, adjustments: Sequence[Adjustment]) -> C
         return math.degrees(ranked[min(len(ranked) - 1, int(share * len(ranked)))]) if ranked else 0
 
     return Check(
-        name="each limb segment points the stock clip's way",
+        name="each limb segment points the stock clip's way in the dance",
         measured=f"unadjusted: largest {math.degrees(worst[0]):.3f} deg ({worst[1]}, frame "
         f"{worst[2]}), tolerance {math.degrees(MOTION_DIRECTION_TOLERANCE_RAD):g} deg; "
         f"{len(tolerances) - len(contact)} segment-frames turned by a limit or clearance, held "
