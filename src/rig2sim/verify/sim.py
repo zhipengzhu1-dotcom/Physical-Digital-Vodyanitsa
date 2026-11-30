@@ -10,10 +10,14 @@ and are shown beside hers, never judged.
 
 `--baseline REASON` runs seeds 1 to SMOKE_BASELINE_SEEDS and appends a baseline built from them
 when every seed passes everything but the regression gate. Every seed is then judged as usual.
+
+The regression tests fail the tier when any of them skips, or when a file under tests/regressions
+runs no test that passes, so a replay such as the shoulder spin cannot drop out unseen.
 """
 
 import math
 import sys
+import xml.etree.ElementTree as ElementTree
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
@@ -162,12 +166,15 @@ def run_sim(*, seed: int, baseline_reason: str | None) -> int:
         (result.seed, result.phase): judge(result, found_baselines.get((result.seed, result.phase)))
         for result in results
     }
-    regressions_passed = run_logged(
-        [str(environment_script("pytest")), REGRESSION_TESTS],
+    junit = run_dir / "regressions.xml"
+    regressions_ran = run_logged(
+        [str(environment_script("pytest")), REGRESSION_TESTS, f"--junitxml={junit}"],
         cwd=REPO_ROOT,
         environment=environment,
         log=run_dir / "regressions.log",
     )
+    regression_gaps = regression_gaps_in(junit, REPO_ROOT / REGRESSION_TESTS)
+    regressions_passed = regressions_ran and not regression_gaps
 
     lines = [
         f"# verify sim, {_title(seeds, baseline_reason)}",
@@ -245,6 +252,7 @@ def run_sim(*, seed: int, baseline_reason: str | None) -> int:
         "",
         f"- `pytest {REGRESSION_TESTS}`: {'pass' if regressions_passed else 'FAIL'}, log "
         f"{(run_dir / 'regressions.log').relative_to(REPO_ROOT).as_posix()}",
+        *(f"  - {gap}" for gap in regression_gaps),
         "",
         "## Against the stock humanoid, as Isaac Lab loads both, at the zero pose",
         "",
@@ -262,6 +270,31 @@ def run_sim(*, seed: int, baseline_reason: str | None) -> int:
     )
     print("PASS" if passed else "FAIL")
     return 0 if passed else 1
+
+
+def regression_gaps_in(junit: Path, tests: Path) -> list[str]:
+    """What keeps a regression run that pytest passed from counting: a test that skipped, and a
+    test file with no test that passed. Read from pytest's JUnit XML."""
+    if not junit.is_file():
+        return [f"pytest wrote no results to {junit.name}"]
+    gaps: list[str] = []
+    passed_modules: set[str] = set()
+    for case in ElementTree.parse(junit).iter("testcase"):
+        module = next(
+            (part for part in case.get("classname", "").split(".") if part.startswith("test_")),
+            "",
+        )
+        skipped = case.find("skipped")
+        if skipped is not None:
+            gaps.append(f"{module}::{case.get('name')} skipped: {skipped.get('message', '')}")
+        elif case.find("failure") is None and case.find("error") is None:
+            passed_modules.add(module)
+    gaps += [
+        f"{path.name} ran no test that passed"
+        for path in sorted(tests.glob("test_*.py"))
+        if path.stem not in passed_modules
+    ]
+    return gaps
 
 
 def _title(seeds: tuple[int, ...], baseline_reason: str | None) -> str:
