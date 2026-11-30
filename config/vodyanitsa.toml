@@ -46,28 +46,36 @@ left = "左手首"
 right = "右手首"
 
 # The stock humanoid, Isaac Lab's humanoid_28.usd at the pinned commit (inferred from its USD):
-# total mass at the default density of 1000 kg/m^3 over its Collider volumes, and limb lengths
-# between joint anchors. PD gains scale by mass times limb length against these.
+# total mass at the default density of 1000 kg/m^3 over its Collider volumes, and its leg length
+# between joint anchors, which the ReferenceMotion scales the stock root's travel by.
 [proxy.stock]
 total_mass_kg = 35.73
 leg_length_m = 0.8314    # hip to knee to ankle
-arm_length_m = 0.5337    # shoulder to elbow to hand
-trunk_length_m = 0.4601  # hip midpoint to neck
 # The foot's box Collider in the foot Link frame, as Isaac Lab loads it. Its sole is 5 cm below
 # the ankle. M3 finds where the stock dance clip's soles are with it.
 foot_center_m = [0.045, 0.0, -0.0225]
 foot_half_extents_m = [0.0885, 0.045, 0.0275]
 
-# Starting values copied from the stock humanoid's joints, per CanonicalJoint, in the units of
-# its USD (degrees, N m/deg, N m s/deg, kg m^2). Spherical joints list x, y, z. The stock knee
-# and elbow drives are authored under the instance name X, which PhysX ignores for a revolute
-# joint, so the stock task runs those four joints undriven. This config uses their values.
+# The AMP humanoid as published, per CanonicalJoint: isaac-sim/IsaacGymEnvs,
+# assets/mjcf/amp_humanoid.xml. Limits in degrees, as its ranges are. Stiffness in N m/rad and
+# damping in N m s/rad, as MuJoCo reads a joint's stiffness and damping whatever the angle unit;
+# armature in kg m^2; gear in N m, each motor's torque at a control of 1, its largest. Spherical
+# joints list x, y, z. The stock humanoid's USD writes these stiffness and damping numbers into
+# UsdPhysics drive gains, which are per degree, so PhysX holds 57.3 times them on the stock task
+# (build/checks/m35/step1/). The PhysicsProxy scales each DOF's gains by the inertia it moves over
+# the stock humanoid's (core/proxy.py scaled_gains).
+#
+# stock_moved_inertia_kg_m2, measured: the diagonal of PhysX's joint-space mass matrix on the stock
+# humanoid at the zero pose, articulation root the torso, armature not included. Core computes
+# the same for the PhysicsProxy and matches PhysX's to 1e-6 (build/checks/m35/inertia/).
 [proxy.joints.abdomen]
 lower_deg = [-60, -60, -50]
 upper_deg = [60, 90, 50]
 stiffness = 600
 damping = 60
 armature = 0.025
+gear = 125
+stock_moved_inertia_kg_m2 = [8.21665, 8.11720, 0.14585]
 
 [proxy.joints.neck]
 lower_deg = [-50, -40, -45]
@@ -75,6 +83,8 @@ upper_deg = [50, 60, 45]
 stiffness = 50
 damping = 5
 armature = 0.017
+gear = 20
+stock_moved_inertia_kg_m2 = [0.12295, 0.12295, 0.01296]
 
 [proxy.joints.right_shoulder]
 lower_deg = [-180, -180, -90]
@@ -82,6 +92,8 @@ upper_deg = [45, 60, 90]
 stiffness = 200
 damping = 20
 armature = 0.02
+gear = 70
+stock_moved_inertia_kg_m2 = [0.26548, 0.26548, 0.00235]
 
 [proxy.joints.left_shoulder]
 lower_deg = [-45, -180, -90]
@@ -89,6 +101,8 @@ upper_deg = [180, 60, 90]
 stiffness = 200
 damping = 20
 armature = 0.02
+gear = 70
+stock_moved_inertia_kg_m2 = [0.26548, 0.26548, 0.00235]
 
 [proxy.joints.right_elbow]
 lower_deg = [-160]
@@ -96,6 +110,8 @@ upper_deg = [0]
 stiffness = 150
 damping = 15
 armature = 0.015
+gear = 60
+stock_moved_inertia_kg_m2 = [0.03502]
 
 [proxy.joints.left_elbow]
 lower_deg = [-160]
@@ -103,6 +119,8 @@ upper_deg = [0]
 stiffness = 150
 damping = 15
 armature = 0.015
+gear = 60
+stock_moved_inertia_kg_m2 = [0.03502]
 
 [proxy.joints.right_hip]
 lower_deg = [-60, -140, -60]
@@ -110,6 +128,8 @@ upper_deg = [15, 60, 35]
 stiffness = 300
 damping = 30
 armature = 0.02
+gear = 125
+stock_moved_inertia_kg_m2 = [2.02054, 2.02401, 0.01338]
 
 [proxy.joints.left_hip]
 lower_deg = [-15, -140, -35]
@@ -117,6 +137,8 @@ upper_deg = [60, 60, 60]
 stiffness = 300
 damping = 30
 armature = 0.02
+gear = 125
+stock_moved_inertia_kg_m2 = [2.02054, 2.02401, 0.01338]
 
 [proxy.joints.right_knee]
 lower_deg = [0]
@@ -124,6 +146,8 @@ upper_deg = [160]
 stiffness = 300
 damping = 30
 armature = 0.02
+gear = 100
+stock_moved_inertia_kg_m2 = [0.32357]
 
 [proxy.joints.left_knee]
 lower_deg = [0]
@@ -131,6 +155,8 @@ upper_deg = [160]
 stiffness = 300
 damping = 30
 armature = 0.02
+gear = 100
+stock_moved_inertia_kg_m2 = [0.32357]
 
 [proxy.joints.right_ankle]
 lower_deg = [-30, -55, -40]
@@ -138,6 +164,8 @@ upper_deg = [30, 55, 40]
 stiffness = 200
 damping = 20
 armature = 0.01
+gear = 50
+stock_moved_inertia_kg_m2 = [0.00126, 0.00473, 0.00465]
 
 [proxy.joints.left_ankle]
 lower_deg = [-30, -55, -40]
@@ -145,3 +173,5 @@ upper_deg = [30, 55, 40]
 stiffness = 200
 damping = 20
 armature = 0.01
+gear = 50
+stock_moved_inertia_kg_m2 = [0.00126, 0.00473, 0.00465]

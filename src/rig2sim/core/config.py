@@ -24,31 +24,40 @@ class IntakeConfig(Frozen):
 
 
 class JointConfig(Frozen):
-    """A joint's starting values, in the units of the stock humanoid's USD."""
+    """A joint of the AMP humanoid as published, and what the stock humanoid's DOFs move."""
 
     lower_deg: tuple[float, ...]
     upper_deg: tuple[float, ...]
     stiffness: NonNegativeFloat
-    """N m/deg, per DOF."""
+    """N m/rad, per DOF."""
     damping: NonNegativeFloat
-    """N m s/deg, per DOF."""
+    """N m s/rad, per DOF."""
     armature: NonNegativeFloat
     """kg m^2, per DOF."""
+    gear: PositiveFloat
+    """N m: the motor's gear, its largest torque."""
+    stock_moved_inertia_kg_m2: tuple[PositiveFloat, ...]
+    """Per DOF: the inertia of the Links it turns on the stock humanoid at the zero pose, the
+    articulation root held, armature not included (core/proxy_spec.py moved_inertias)."""
 
     @model_validator(mode="after")
-    def _one_limit_pair_per_dof(self) -> Self:
-        if len(self.lower_deg) != len(self.upper_deg) or len(self.lower_deg) not in (1, 3):
-            raise ValueError("give one lower and one upper limit for each of 1 or 3 DOFs")
+    def _one_value_per_dof(self) -> Self:
+        count = len(self.lower_deg)
+        if count not in (1, 3) or {len(self.upper_deg), len(self.stock_moved_inertia_kg_m2)} != {
+            count
+        }:
+            raise ValueError(
+                "give one lower limit, upper limit and stock moved inertia for each of 1 or 3 DOFs"
+            )
         return self
 
 
 class StockHumanoid(Frozen):
-    """What the PD gains scale against: the stock humanoid's mass and limb lengths."""
+    """What the PhysicsProxy and the ReferenceMotion are compared with or scaled against."""
 
     total_mass_kg: PositiveFloat
     leg_length_m: PositiveFloat
-    arm_length_m: PositiveFloat
-    trunk_length_m: PositiveFloat
+    """Hip to knee to ankle. The ReferenceMotion scales the stock root's travel by leg length."""
     foot_center_m: tuple[float, float, float]
     foot_half_extents_m: tuple[PositiveFloat, PositiveFloat, PositiveFloat]
     """The stock foot's box Collider in the foot Link frame, for where its sole is."""

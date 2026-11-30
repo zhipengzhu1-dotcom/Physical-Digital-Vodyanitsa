@@ -15,11 +15,12 @@ from visual_rigs import skeleton
 from rig2sim.core import geometry as g
 from rig2sim.core.bone_map import propose_bone_map
 from rig2sim.core.config import load_config
-from rig2sim.core.proxy import LinkFit, build_proxy, rigid_carrier
+from rig2sim.core.proxy import LinkFit, build_proxy, dof_names, rigid_carrier
 from rig2sim.core.proxy_spec import (
     PhysicsProxySpec,
     collider_distance,
     link_poses,
+    moved_inertias,
     non_adjacent_pairs,
     place,
     rest_poses,
@@ -306,3 +307,32 @@ def test_a_second_root_fails() -> None:
         torso["parent"], torso["joint"] = None, None
 
     assert "2 root Links: pelvis, torso" in refused(cut)
+
+
+@settings(max_examples=10, deadline=None)
+@given(total_mass_kg=st.floats(30.0, 90.0), limb_radius=st.floats(0.6, 1.4))
+def test_every_dof_keeps_the_stock_natural_frequency_and_damping_ratio(
+    total_mass_kg: float, limb_radius: float
+) -> None:
+    """Gains scale with the inertia each DOF moves, armature included, so stiffness over that
+    inertia and the damping ratio are the published ones on the stock humanoid's inertia."""
+    spec, _ = build(limb_radius, total_mass_kg=total_mass_kg)
+    moved = moved_inertias(spec)
+    published = {
+        dof: (settings_.stiffness, settings_.damping, inertia)
+        for joint, settings_ in PROXY.joints.items()
+        for dof, inertia in zip(
+            dof_names(joint, len(settings_.lower_deg)),
+            settings_.stock_moved_inertia_kg_m2,
+            strict=True,
+        )
+    }
+    for link in spec.links:
+        for dof in link.joint.dofs if link.joint else ():
+            stiffness, damping, stock = published[dof.name]
+            hers = moved[dof.name] + dof.armature
+            theirs = stock + dof.armature
+            assert dof.stiffness / hers == pytest.approx(stiffness / theirs, rel=1e-9)
+            assert dof.damping / math.sqrt(dof.stiffness * hers) == pytest.approx(
+                damping / math.sqrt(stiffness * theirs), rel=1e-9
+            )

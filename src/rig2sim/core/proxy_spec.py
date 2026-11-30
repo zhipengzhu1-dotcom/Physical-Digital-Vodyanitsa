@@ -393,6 +393,43 @@ def link_poses(
     return {name: g.compose(shift, found) for name, found in poses.items()}
 
 
+def moved_inertias(spec: PhysicsProxySpec) -> dict[str, float]:
+    """kg m^2, by DOF name: the inertia of the Links a DOF turns while the articulation root is
+    held, about the DOF's axis through its joint's anchor, at the zero pose. Armature is not in
+    it. PhysX's joint-space mass matrix holds the same on its diagonal; on the PhysicsProxy the two
+    agree to float32 rounding (build/checks/m35/inertia/)."""
+    children: dict[str, list[str]] = {}
+    for link in spec.links:
+        if link.parent is not None:
+            children.setdefault(link.parent, []).append(link.name)
+
+    def beyond(name: str) -> set[str]:
+        found = {name}
+        for child in children.get(name, ()):
+            found |= beyond(child)
+        return found
+
+    everything = {link.name for link in spec.links}
+    inertias: dict[str, float] = {}
+    for link in spec.links:
+        if link.joint is None:
+            continue
+        side = beyond(link.name)
+        turned = everything - side if spec.articulation_root in side else side
+        for dof in link.joint.dofs:
+            # Every Link frame has the world axes at the zero pose, so the axis is the world's.
+            axis = dof.axis
+            total = 0.0
+            for name in turned:
+                body = spec.link(name)
+                matrix = body.inertia.matrix()
+                offset = g.sub(g.add(body.origin, body.center_of_mass), link.origin)
+                total += sum(axis[i] * matrix[i][j] * axis[j] for i in range(3) for j in range(3))
+                total += body.mass * (g.dot(offset, offset) - g.dot(offset, axis) ** 2)
+            inertias[dof.name] = total
+    return inertias
+
+
 def rest_positions(spec: PhysicsProxySpec) -> dict[str, float]:
     return {dof.name: dof.rest for _, dof in _dofs(spec)}
 

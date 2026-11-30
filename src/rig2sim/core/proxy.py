@@ -9,7 +9,6 @@ up, so stock limits and stock clip values carry over. The VisualRig's rest pose,
 A, becomes the DOFs' rest values.
 """
 
-import itertools
 import math
 from dataclasses import dataclass
 from typing import Final, Literal
@@ -33,15 +32,15 @@ from rig2sim.core.proxy_spec import (
     PhysicsProxySpec,
     Sphere,
     collider_distance,
+    moved_inertias,
     place,
 )
 from rig2sim.core.skeleton import Bone, VisualSkeleton
-from rig2sim.core.units import angular_gain_from_usd, radians_from_usd
+from rig2sim.core.units import radians_from_usd
 
 Shape = Literal[
     "capsule_to_child", "capsule_across", "capsule_up", "sphere", "box", "box_on_ground"
 ]
-Limb = Literal["trunk", "arm", "leg"]
 
 
 @dataclass(frozen=True)
@@ -58,8 +57,6 @@ class LinkPlan:
     segment: str
     """Its mass fraction in the config."""
     shape: Shape
-    limb: Limb
-    """Its PD gains scale with this limb's length."""
     child: str | None = None
     """The next Link along the limb, whose anchor ends this Link's segment."""
 
@@ -74,7 +71,6 @@ def _arm(side: str) -> tuple[LinkPlan, ...]:
             "spherical",
             "upper_arm",
             "capsule_to_child",
-            "arm",
             f"{side}_lower_arm",
         ),
         LinkPlan(
@@ -85,7 +81,6 @@ def _arm(side: str) -> tuple[LinkPlan, ...]:
             "revolute",
             "lower_arm",
             "capsule_to_child",
-            "arm",
             f"{side}_hand",
         ),
         LinkPlan(
@@ -96,7 +91,6 @@ def _arm(side: str) -> tuple[LinkPlan, ...]:
             "fixed",
             "hand",
             "sphere",
-            "arm",
         ),
     )
 
@@ -111,7 +105,6 @@ def _leg(side: str) -> tuple[LinkPlan, ...]:
             "spherical",
             "thigh",
             "capsule_to_child",
-            "leg",
             f"{side}_shin",
         ),
         LinkPlan(
@@ -122,7 +115,6 @@ def _leg(side: str) -> tuple[LinkPlan, ...]:
             "revolute",
             "shin",
             "capsule_to_child",
-            "leg",
             f"{side}_foot",
         ),
         LinkPlan(
@@ -133,21 +125,14 @@ def _leg(side: str) -> tuple[LinkPlan, ...]:
             "spherical",
             "foot",
             "box_on_ground",
-            "leg",
         ),
     )
 
 
 STOCK_LINKS: Final = (
-    LinkPlan(
-        "pelvis", None, CanonicalJoint.PELVIS, None, None, "pelvis", "capsule_across", "trunk"
-    ),
-    LinkPlan(
-        "torso", "pelvis", CanonicalJoint.ABDOMEN, "torso", "spherical", "torso", "box", "trunk"
-    ),
-    LinkPlan(
-        "head", "torso", CanonicalJoint.NECK, "head", "spherical", "head", "capsule_up", "trunk"
-    ),
+    LinkPlan("pelvis", None, CanonicalJoint.PELVIS, None, None, "pelvis", "capsule_across"),
+    LinkPlan("torso", "pelvis", CanonicalJoint.ABDOMEN, "torso", "spherical", "torso", "box"),
+    LinkPlan("head", "torso", CanonicalJoint.NECK, "head", "spherical", "head", "capsule_up"),
     *_arm("right"),
     *_arm("left"),
     *_leg("right"),
@@ -232,7 +217,7 @@ def build_proxy(
                 origin=origins[plan.link],
                 joint=None
                 if plan.kind is None
-                else _joint(plan, ends[plan.link], turn_from_parent, config, anchors),
+                else _joint(plan, ends[plan.link], turn_from_parent, config),
                 mass=mass,
                 center_of_mass=center,
                 inertia=inertia,
@@ -248,6 +233,7 @@ def build_proxy(
         solver_position_iterations=config.solver_position_iterations,
         contact_offset_m=config.contact_offset_m,
     )
+    spec = scaled_gains(spec, config)
     fits = tuple(
         LinkFit(
             link=plan.link,
@@ -586,33 +572,45 @@ def _mass_properties(collider: Collider, mass: float) -> tuple[g.Vector, Inertia
     )
 
 
-def limb_length(limb: Limb, side: str, anchors: dict[str, g.Vector]) -> float:
-    """Between joint anchors: hip to knee to ankle, shoulder to elbow to wrist, or the midpoint
-    of the hips to the neck."""
+def scaled_gains(spec: PhysicsProxySpec, config: ProxyConfig) -> PhysicsProxySpec:
+    """Each DOF's published gains times the inertia it moves over the stock humanoid's: the
+    inertia of the Links it turns, armature included, at the zero pose. Stiffness and damping scale
+    alike, so each DOF keeps the stock's natural frequency and damping ratio."""
+    moved = moved_inertias(spec)
+    stock = {
+        dof: inertia
+        for joint, settings in config.joints.items()
+        for dof, inertia in zip(
+            dof_names(joint, len(settings.lower_deg)),
+            settings.stock_moved_inertia_kg_m2,
+            strict=True,
+        )
+    }
 
-    def span(*links: str) -> float:
-        return sum(g.norm(g.sub(anchors[b], anchors[a])) for a, b in itertools.pairwise(links))
+    def scaled(dof: Dof) -> Dof:
+        ratio = (moved[dof.name] + dof.armature) / (stock[dof.name] + dof.armature)
+        return dof.model_copy(
+            update={"stiffness": dof.stiffness * ratio, "damping": dof.damping * ratio}
+        )
 
-    if limb == "leg":
-        return span(f"{side}_thigh", f"{side}_shin", f"{side}_foot")
-    if limb == "arm":
-        return span(f"{side}_upper_arm", f"{side}_lower_arm", f"{side}_hand")
-    hips = g.scale(g.add(anchors["left_thigh"], anchors["right_thigh"]), 0.5)
-    return g.norm(g.sub(anchors["head"], hips))
-
-
-def gain_scale(limb: Limb, side: str, anchors: dict[str, g.Vector], config: ProxyConfig) -> float:
-    """Inferred: the stock humanoid's PD gains times the ratio of mass times limb length, so a
-    gain holds the same share of this body's weight over the same share of its limb."""
-    stock = config.stock
-    stock_length = {
-        "leg": stock.leg_length_m,
-        "arm": stock.arm_length_m,
-        "trunk": stock.trunk_length_m,
-    }[limb]
-    return (config.total_mass_kg / stock.total_mass_kg) * (
-        limb_length(limb, side, anchors) / stock_length
+    links = tuple(
+        link
+        if link.joint is None
+        else link.model_copy(
+            update={
+                "joint": link.joint.model_copy(
+                    update={"dofs": tuple(scaled(dof) for dof in link.joint.dofs)}
+                )
+            }
+        )
+        for link in spec.links
     )
+    return PhysicsProxySpec.model_validate(spec.model_dump() | {"links": links})
+
+
+def dof_names(joint: CanonicalJoint, count: int) -> tuple[str, ...]:
+    """The stock humanoid's DOF names of a joint: abdomen_x, _y, _z, or right_knee alone."""
+    return (joint.value,) if count == 1 else tuple(f"{joint.value}_{axis}" for axis in "xyz")
 
 
 def _joint(
@@ -620,7 +618,6 @@ def _joint(
     end: g.Vector,
     turn_from_parent: g.Quaternion,
     config: ProxyConfig,
-    anchors: dict[str, g.Vector],
 ) -> Joint:
     """`end` is the child's anchor in the Link frame at the zero pose, and `turn_from_parent`
     the Link frame's rotation in its parent's in the rest pose."""
@@ -629,8 +626,6 @@ def _joint(
     if plan.joint is None:
         return Joint(name=plan.joint_name, kind="fixed", dofs=())
     settings: JointConfig = config.joints[plan.joint]
-    side = "left" if plan.link.startswith("left_") else "right"
-    factor = gain_scale(plan.limb, side, anchors, config)
     rest = g.rotation_vector(turn_from_parent)
     if plan.kind == "spherical":
         axes: list[tuple[str, g.Vector, float]] = [
@@ -653,8 +648,8 @@ def _joint(
                 axis=axis,
                 lower=radians_from_usd(lower),
                 upper=radians_from_usd(upper),
-                stiffness=angular_gain_from_usd(settings.stiffness) * factor,
-                damping=angular_gain_from_usd(settings.damping) * factor,
+                stiffness=settings.stiffness,
+                damping=settings.damping,
                 armature=settings.armature,
                 effort_limit=None,
                 rest=angle,
