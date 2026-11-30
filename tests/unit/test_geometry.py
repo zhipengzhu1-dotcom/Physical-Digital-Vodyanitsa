@@ -55,7 +55,12 @@ def test_overlapping_boxes_are_a_negative_distance_along_their_smallest_overlap(
     assert g.box_box_distance((0, 0, 0), (1, 1, 1), (2, 0, 0), (3, 1, 1)) == pytest.approx(1.0)
 
 
-@given(values=st.lists(st.floats(-2.0, 2.0), min_size=6, max_size=6))
+NOT_TINY = st.floats(-2.0, 2.0).map(lambda x: x if abs(x) > 1e-100 else 0.0)
+"""numpy is the oracle, and it is wrong when a squared entry is subnormal: for the matrix with
+xz = 2 and yz = 8e-161, eigenvalues 2, 0 and -2 to 1e-160, eigvalsh returns 1.9985 and -1.9985."""
+
+
+@given(values=st.lists(NOT_TINY, min_size=6, max_size=6))
 @settings(max_examples=200, deadline=None)
 def test_eigenvalues_match_numpy(values: list[float]) -> None:
     xx, yy, zz, xy, xz, yz = values
