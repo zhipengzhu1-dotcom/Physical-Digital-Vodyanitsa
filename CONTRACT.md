@@ -61,6 +61,16 @@ The `VisualRig` is a skinned mesh. Isaac Lab simulates articulated rigid bodies.
 - Validators: MotionLoader fields and shapes, clip frame rate equal to the control rate, joint limits respected, feet no deeper than 1 cm below ground, stored velocities consistent with finite differences, proxy hash present.
 - Write a kinematic replay clip of the `PhysicsProxy` for review by eye.
 - **Done-when**: `uv run verify fast` validates the clip and the replay clip exists.
+- Changed on 2026-11-29 by the user: foot contact wins over leg directions. Where the leg IK set a foot down, the leg's segments stay within a stated tolerance of the stock's, set from the measured maximum with margin. The root moves no further in one frame than the stock root's largest step plus a margin.
+
+### M3.5. A task we own
+- Copy the stock AMP env into `src/rig2sim/sim/`, keeping its BSD-3 header.
+- Fixes: quaternion order converted once, at the loader, through `core/units.py`; revolute drives authored on the `angular` instance; the loader refuses a `ReferenceMotion` whose `PhysicsProxySpec` hash does not match (INV-09).
+- Gains: the published per-radian values of the AMP humanoid MJCF (isaac-sim/IsaacGymEnvs, `assets/mjcf/amp_humanoid.xml`) for the stock body. For the `PhysicsProxy`, each joint's published gains scaled by the inertia that joint moves, not by one global factor. Effort unlimited.
+- `RandomAction`: actions drawn from the `Policy`'s initial distribution through the task's action mapping. Limits per joint, overshoot measured without the rotation-vector flip, a `Penetration` limit below the smallest `Collider` radius, approach speed along the contact normal. The full-range version stays as a measurement only.
+- Then re-measure the solver settings on the `PhysicsProxy`: the cheapest position-iteration count and contact offset that pass.
+- **Done-when**: `uv run verify sim` passes three seeds on the `PhysicsProxy`. On the stock body, envs spawn within 1 degree of the clip's orientation and all 28 DOFs respond to commands. One AMP run at the stock length on the stock body, with evaluator results and per-joint peak and RMS torque. Training runs do not need a quiet GPU.
+- After it, one more AMP run on the stock body with effort limits set to the published motor gears, reported beside the first. Whether to adopt limits is the user's decision.
 
 ### M4. Training
 - The task is the stock task with the `PhysicsProxy` and `ReferenceMotion` swapped in (see D1). Default 4096 envs unless M0 measured a better setting.
