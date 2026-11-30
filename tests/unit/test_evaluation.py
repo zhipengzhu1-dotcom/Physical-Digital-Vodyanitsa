@@ -31,6 +31,9 @@ def evaluation(**changes: Any) -> Evaluation:
         "torque_peak_n_m": {"right_knee": 210.0},
         "torque_rms_n_m": {"right_knee": 60.0},
         "torque_rule": "peak and RMS while upright",
+        "at_position_limit_share": {"right_knee": 0.02},
+        "at_effort_limit_share": {"right_knee": 0.1},
+        "limit_rule": "share of samples at a limit while upright",
     }
     return Evaluation(**(fields | changes))
 

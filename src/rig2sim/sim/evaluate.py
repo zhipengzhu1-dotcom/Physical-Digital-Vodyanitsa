@@ -8,16 +8,18 @@ Runs inside Isaac Lab, one process per condition:
 """
 
 import argparse
-import math
 from pathlib import Path
 
 from isaaclab.app import add_launcher_args
 
 from rig2sim.core.evaluation import (
+    AT_EFFORT_LIMIT_SHARE,
+    AT_POSITION_LIMIT_RAD,
     EVALUATION_ENVS,
     EVALUATION_SECONDS,
     EVALUATION_SEED,
     INITIAL_STATE_RULE,
+    LIMIT_RULE,
     PUSH_INTERVAL_S,
     PUSH_SPEED_M_S,
     TORQUE_RULE,
@@ -50,6 +52,7 @@ def main() -> None:
     from isaaclab_tasks.utils import resolve_task_config
 
     import rig2sim.sim.tasks  # noqa: F401  (registers this repo's tasks)
+    from rig2sim.sim.pushes import push
 
     env_cfg, agent_cfg = resolve_task_config(
         args.task,
@@ -88,14 +91,6 @@ def main() -> None:
             low, high = low_high
             return low + (high - low) * torch.rand(count, generator=generator, device=task.device)
 
-        def push(env_ids: torch.Tensor) -> None:
-            angle = uniform((0.0, 2 * math.pi), len(env_ids))
-            speed = uniform(PUSH_SPEED_M_S, len(env_ids))
-            velocity = robot.data.root_com_vel_w.torch[env_ids].clone()
-            velocity[:, 0] += speed * torch.cos(angle)
-            velocity[:, 1] += speed * torch.sin(angle)
-            robot.write_root_com_velocity_to_sim_index(root_velocity=velocity, env_ids=env_ids)
-
         # skrl's wrapper resets the env on its first reset() only, so a process measures once.
         observations, _ = env.reset()
         states = env.state()
@@ -108,11 +103,15 @@ def main() -> None:
         torque_peak = torch.zeros(len(joints), device=task.device)
         torque_squares = torch.zeros(len(joints), device=task.device)
         torque_samples = 0
+        limits = robot.data.joint_pos_limits.torch
+        effort_limits = robot.data.joint_effort_limits.torch
+        at_position_limit = torch.zeros(len(joints), device=task.device)
+        at_effort_limit = torch.zeros(len(joints), device=task.device)
         with torch.no_grad():
             for step in range(steps):
                 due = (step * task.step_dt >= next_push).nonzero(as_tuple=True)[0]
                 if args.pushes and len(due):
-                    push(due)
+                    push(robot, due, PUSH_SPEED_M_S, generator)
                     applied += len(due)
                     next_push[due] += uniform(PUSH_INTERVAL_S, len(due))
                 output = agent.act(observations, states, timestep=0, timesteps=0)[1]
@@ -126,6 +125,15 @@ def main() -> None:
                     torque_peak = torch.maximum(torque_peak, torque.max(dim=0).values)
                     torque_squares += (torque**2).sum(dim=0)
                     torque_samples += len(torque)
+                    position = robot.data.joint_pos.torch[upright]
+                    low, high = limits[upright, :, 0], limits[upright, :, 1]
+                    at_position_limit += (
+                        (position <= low + AT_POSITION_LIMIT_RAD)
+                        | (position >= high - AT_POSITION_LIMIT_RAD)
+                    ).sum(dim=0)
+                    at_effort_limit += (
+                        torque >= AT_EFFORT_LIMIT_SHARE * effort_limits[upright]
+                    ).sum(dim=0)
         if reset.any():
             raise SystemExit(f"{int(reset.sum())} envs reset during the measurement")
         result = Evaluation(
@@ -150,6 +158,13 @@ def main() -> None:
                 )
             ),
             torque_rule=TORQUE_RULE,
+            at_position_limit_share=dict(
+                zip(joints, (at_position_limit / max(torque_samples, 1)).tolist(), strict=True)
+            ),
+            at_effort_limit_share=dict(
+                zip(joints, (at_effort_limit / max(torque_samples, 1)).tolist(), strict=True)
+            ),
+            limit_rule=LIMIT_RULE,
         )
         args.out.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
         print(f"[evaluate] {result.model_dump_json()}")

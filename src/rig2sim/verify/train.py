@@ -41,7 +41,11 @@ CLIP_CAMERA_EYE_M = (2.5, 2.5, 0.6)
 DEFAULT_NUM_ENVS = 4096
 
 
-def run_train(*, task: str, num_envs: int, rebaseline_reason: str | None, clip: bool) -> int:
+def run_train(
+    *, task: str, num_envs: int, rebaseline_reason: str | None, clip: bool, full: bool
+) -> int:
+    """`full` trains for the agent config's own length, the stock task's, instead of the task's
+    short fixed run. Its PerfRecord compares only with other runs of that length."""
     spec = TASKS[task]
     environment = sim_environment()
     if environment is None or not sync_sim_group():
@@ -72,7 +76,7 @@ def run_train(*, task: str, num_envs: int, rebaseline_reason: str | None, clip: 
                 *("--task", spec.gym_id),
                 *("--algorithm", spec.algorithm),
                 *("--num_envs", str(num_envs)),
-                *("--max_iterations", str(spec.iterations)),
+                *(() if full else ("--max_iterations", str(spec.iterations))),
                 *("--seed", str(spec.seed)),
             ],
             cwd=run_dir,

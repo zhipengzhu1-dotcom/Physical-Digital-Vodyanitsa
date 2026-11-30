@@ -17,6 +17,8 @@ class Task:
     algorithm: str
     iterations: int
     seed: int
+    on_proxy: bool = False
+    """The task runs the PhysicsProxy, so its Policies carry its PhysicsProxySpec hash (INV-09)."""
 
 
 TASKS = {
@@ -33,6 +35,14 @@ TASKS = {
         algorithm="AMP",
         iterations=400,
         seed=42,
+    ),
+    "proxy": Task(
+        gym_id="Rig2sim-AMP-Dance-Proxy",
+        rl_library="skrl",
+        algorithm="AMP",
+        iterations=400,
+        seed=42,
+        on_proxy=True,
     ),
 }
 

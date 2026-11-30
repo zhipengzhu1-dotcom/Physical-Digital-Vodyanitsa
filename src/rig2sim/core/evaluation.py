@@ -1,6 +1,7 @@
 """The M4 measurement: the share of 256 envs a Policy keeps upright for 10 s, with and without
 pushes. The rules below are fixed, so two Policies measured at different times compare."""
 
+import math
 from typing import Final, Self
 
 from pydantic import NonNegativeInt, PositiveFloat, PositiveInt, model_validator
@@ -33,6 +34,16 @@ TORQUE_RULE: Final = (
     "torque and the root mean square. The torque is Isaac Lab's actuator effort, the PD law "
     "evaluated at the last physics step of the control step; PhysX applies the drive implicitly."
 )
+AT_POSITION_LIMIT_RAD: Final = math.radians(1)
+AT_EFFORT_LIMIT_SHARE: Final = 0.999
+"""A DOF sits at its position limit within this of it or past it, and at its effort limit when its
+torque reaches this share of it. Guessed: tight enough that a DOF merely near a limit does not
+count."""
+LIMIT_RULE: Final = (
+    "Per joint, over every env at every control step while it is upright: the share of samples "
+    "with the joint within 1 deg of a position limit or past it, and the share with its torque at "
+    "99.9% of its effort limit or more."
+)
 
 
 class Evaluation(Frozen):
@@ -53,6 +64,9 @@ class Evaluation(Frozen):
     torque_peak_n_m: dict[str, float]
     torque_rms_n_m: dict[str, float]
     torque_rule: str
+    at_position_limit_share: dict[str, float]
+    at_effort_limit_share: dict[str, float]
+    limit_rule: str
 
     @model_validator(mode="after")
     def _counts_fit(self) -> Self:

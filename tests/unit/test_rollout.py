@@ -1,0 +1,90 @@
+"""How much of a ReferenceMotion a Rollout covers, on a synthetic clip whose pose never repeats."""
+
+import math
+
+import pytest
+
+from rig2sim.core import geometry as g
+from rig2sim.core.motion import Clip
+from rig2sim.core.rollout import COVERAGE_DISTANCE_M, coverage
+
+FRAMES = 451
+FPS = 30
+BODIES = ("torso", "right_hand", "left_foot")
+
+
+def clip(frames: list[int], offset: g.Vector = (0.0, 0.0, 0.0), heading: float = 0.0) -> Clip:
+    """The reference pose at each of `frames`, the whole body moved by `offset` and turned by
+    `heading` about the vertical."""
+    turn = g.from_axis_angle((0.0, 0.0, 1.0), heading)
+    positions: list[tuple[g.Vector, ...]] = []
+    for frame in frames:
+        torso: g.Vector = (0.01 * frame, 0.0, 1.0)
+        hand: g.Vector = (0.3 * math.cos(frame / 10), 0.3 * math.sin(frame / 10), 0.2)
+        foot: g.Vector = (4.0 * frame / FRAMES, 0.1, -0.9)
+        positions.append(
+            tuple(
+                g.add(g.rotate_by(turn, point), offset)
+                for point in (torso, g.add(torso, hand), g.add(torso, foot))
+            )
+        )
+    zeros = tuple((0.0, 0.0, 0.0) for _ in BODIES)
+    return Clip(
+        fps=FPS,
+        dof_names=("knee",),
+        body_names=BODIES,
+        dof_positions=tuple((0.0,) for _ in frames),
+        dof_velocities=tuple((0.0,) for _ in frames),
+        body_positions=tuple(positions),
+        body_rotations=tuple(tuple(turn for _ in BODIES) for _ in frames),
+        body_linear_velocities=tuple(zeros for _ in frames),
+        body_angular_velocities=tuple(zeros for _ in frames),
+    )
+
+
+REFERENCE = clip(list(range(FRAMES)))
+
+
+def test_a_rollout_that_plays_the_clip_moves_through_it() -> None:
+    measured = coverage(REFERENCE, clip(list(range(300))), COVERAGE_DISTANCE_M)
+    assert measured.covered_share == pytest.approx(300 / FRAMES, abs=0.02)
+    assert measured.matched_share == 1.0
+    assert measured.nearest_frames == tuple(range(300))
+    assert measured.windows_visited == 10
+    assert measured.backward_jumps == 0
+    assert measured.verdict == "moves through the clip"
+
+
+def test_a_rollout_that_repeats_one_second_loops_a_fragment() -> None:
+    measured = coverage(REFERENCE, clip(list(range(30)) * 10), COVERAGE_DISTANCE_M)
+    assert measured.covered_share < 40 / FRAMES
+    assert measured.windows_visited <= 2
+    assert measured.backward_jumps == 9
+    assert measured.verdict == "loops a fragment"
+
+
+def test_where_the_body_stands_and_which_way_it_faces_do_not_count() -> None:
+    moved = clip(list(range(300)), offset=(5.0, -3.0, 0.0), heading=math.radians(90))
+    measured = coverage(REFERENCE, moved, COVERAGE_DISTANCE_M)
+    assert max(measured.nearest_distances_m) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_a_rollout_in_other_poses_matches_too_little_to_say() -> None:
+    far = clip(list(range(300)))
+    raised = Clip(
+        far.fps,
+        far.dof_names,
+        far.body_names,
+        far.dof_positions,
+        far.dof_velocities,
+        tuple(
+            (frame[0], g.add(frame[1], (0.0, 0.0, 1.0)), frame[2]) for frame in far.body_positions
+        ),
+        far.body_rotations,
+        far.body_linear_velocities,
+        far.body_angular_velocities,
+    )
+    measured = coverage(REFERENCE, raised, COVERAGE_DISTANCE_M)
+    assert measured.matched_share == 0.0
+    assert measured.covered_share == 0.0
+    assert measured.verdict == "too few matches"

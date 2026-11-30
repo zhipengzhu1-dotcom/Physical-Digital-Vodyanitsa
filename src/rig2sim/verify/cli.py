@@ -56,6 +56,11 @@ def main() -> None:
         action="store_true",
         help="Also record a 10 s clip of the trained Policy.",
     )
+    train.add_argument(
+        "--full",
+        action="store_true",
+        help="Train for the agent config's own length, the stock task's, not the short run.",
+    )
 
     sim = tiers.add_parser(
         "sim", help="SmokeTest of the PhysicsProxy, after its USD round-trip into Isaac Lab."
@@ -91,5 +96,6 @@ def main() -> None:
             num_envs=arguments.num_envs,
             rebaseline_reason=arguments.rebaseline,
             clip=arguments.clip,
+            full=arguments.full,
         )
     )

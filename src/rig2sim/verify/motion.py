@@ -178,15 +178,29 @@ def replay_holds(spec: PhysicsProxySpec, clip: Clip, record: ReferenceMotionReco
     if REPLAY_FILE.exists() and REPLAY_KEY.exists() and REPLAY_KEY.read_text() == key:
         print(f"Replay       {REPLAY_FILE.relative_to(REPO_ROOT).as_posix()}, reused")
         return True
-    blender = blender_executable(load_stack_pin(STACK_TOML).blender.version)
-    if blender is None:
-        print("FAIL  Replay: no Blender on this host to render the replay clip")
-        return False
     adjusted: dict[str, list[int]] = {}
     for adjustment in record.adjustments:
         for link in _moved_by(spec, adjustment.joint):
             adjusted.setdefault(link, []).append(adjustment.frame)
-    replay_input = MOTION_DIR / "replay_input.json"
+    if not render_replay(spec, clip, adjusted, REPLAY_FILE):
+        print("FAIL  Replay: Blender wrote no replay clip")
+        return False
+    REPLAY_KEY.write_text(key)
+    print(f"Replay       {REPLAY_FILE.relative_to(REPO_ROOT).as_posix()}, rendered")
+    return True
+
+
+def render_replay(
+    spec: PhysicsProxySpec, clip: Clip, adjusted: dict[str, list[int]], out: Path
+) -> bool:
+    """Render `clip` on the PhysicsProxy with blender/replay.py, whose camera follows the torso.
+    The Links that `adjusted` names are drawn orange in the frames it lists. The input and the log
+    go beside `out`."""
+    blender = blender_executable(load_stack_pin(STACK_TOML).blender.version)
+    if blender is None:
+        print("no Blender on this host to render a replay clip")
+        return False
+    replay_input = out.with_name(f"{out.stem}_input.json")
     replay_input.write_text(
         json.dumps(
             {
@@ -209,23 +223,18 @@ def replay_holds(spec: PhysicsProxySpec, clip: Clip, record: ReferenceMotionReco
         ),
         encoding="utf-8",
     )
-    REPLAY_FILE.unlink(missing_ok=True)
+    out.unlink(missing_ok=True)
     rendered = run_logged(
         [
             str(blender),
             *("-b", "--factory-startup", "-P", str(REPLAY_SCRIPT)),
-            *("--", str(replay_input), str(REPLAY_FILE)),
+            *("--", str(replay_input), str(out)),
         ],
         cwd=REPO_ROOT,
         environment=dict(os.environ),
-        log=MOTION_DIR / "replay.log",
+        log=out.with_suffix(".log"),
     )
-    if not rendered or not REPLAY_FILE.exists():
-        print("FAIL  Replay: Blender wrote no replay clip")
-        return False
-    REPLAY_KEY.write_text(key)
-    print(f"Replay       {REPLAY_FILE.relative_to(REPO_ROOT).as_posix()}, rendered")
-    return True
+    return rendered and out.exists()
 
 
 JOINT_LINK = {
