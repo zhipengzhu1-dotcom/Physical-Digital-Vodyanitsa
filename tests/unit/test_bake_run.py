@@ -3,6 +3,7 @@ PerfRecords it reports, a BakePlan with a frame for every key, lead-in first, th
 the rendered clip, and a Rollout in which only the feet reach the ground."""
 
 import dataclasses
+import math
 import re
 from pathlib import Path
 
@@ -16,13 +17,15 @@ from rig2sim.core.bake import (
     LEAD_IN_FRAMES,
     RENDER_FRAMES,
     BakeMeasurements,
+    BakePlan,
     bake_arguments,
     bake_checks,
+    feet_near_ground,
     plan_bake,
 )
 from rig2sim.core.bone_map import BoneMap, propose_bone_map
 from rig2sim.core.config import ProxyConfig, SecondaryConfig, load_config
-from rig2sim.core.motion import Clip, only_feet_on_ground
+from rig2sim.core.motion import Clip, only_feet_on_ground, poses_of, sole_heights
 from rig2sim.core.proxy import build_proxy
 from rig2sim.core.proxy_spec import PhysicsProxySpec, rest_positions
 from rig2sim.core.skeleton import VisualSkeleton
@@ -156,3 +159,64 @@ def test_only_the_feet_may_reach_the_ground() -> None:
     failures = only_feet_on_ground(sunk, spec).failures
     assert failures
     assert all("shin" in failure for failure in failures)
+
+
+def measured_feet(plan: BakePlan, lowest_m: float) -> BakeMeasurements:
+    frames = len(plan.keys)
+    return BakeMeasurements(
+        muted=(),
+        active_ik=(),
+        rest_position_error_m=None,
+        rest_angle_error_rad=None,
+        rest_worst_bone=None,
+        rotations=((g.IDENTITY,) * len(plan.keyed),) * frames,
+        heads=((g.ORIGIN,) * len(plan.measured_bones),) * frames,
+        copies=(),
+        foot_lowest_m={"left": (lowest_m,) * frames, "right": (lowest_m,) * frames},
+        rendered_frames=RENDER_FRAMES,
+        rendered_fps=30.0,
+    )
+
+
+def rolled(clip: Clip, spec: PhysicsProxySpec, angle: float) -> Clip:
+    """The whole body rolled about the x axis, then set down on its lowest sole corner."""
+    turn = g.from_axis_angle((1.0, 0.0, 0.0), angle)
+    positions = [
+        tuple(g.rotate_by(turn, point) for point in frame) for frame in clip.body_positions
+    ]
+    rotations = tuple(
+        tuple(g.quat_multiply(turn, rotation) for rotation in frame)
+        for frame in clip.body_rotations
+    )
+    lifted = dataclasses.replace(clip, body_positions=tuple(positions), body_rotations=rotations)
+    drop = min(sole_heights(spec, poses_of(lifted, 0)).values())
+    return dataclasses.replace(
+        lifted,
+        body_positions=tuple(
+            tuple((x, y, z - drop) for x, y, z in frame) for frame in lifted.body_positions
+        ),
+    )
+
+
+def test_a_flat_foot_whose_mesh_is_off_the_ground_fails() -> None:
+    rig, bone_map, proxy, spec, clip = standing()
+    plan = plan_bake("clip", clip, rig, bone_map, proxy, spec, mesh(), None)
+    flat = rolled(clip, spec, 0.0)
+
+    assert feet_near_ground(plan, measured_feet(plan, 0.004), flat, spec).failures == ()
+    lifted = feet_near_ground(plan, measured_feet(plan, 0.012), flat, spec)
+    assert lifted.failures[0] == "the right foot's lowest vertex is at +12.0 mm at frame 0"
+    assert lifted.failures[-1].startswith("and ")
+
+
+def test_a_foot_on_an_edge_of_its_collider_is_reported_and_not_judged() -> None:
+    """A heeled shoe's heel tip is up while the box Collider's corner touches: the foot as the
+    stock clip rolls it on the ReferenceMotion's frames 115 to 119."""
+    rig, bone_map, proxy, spec, clip = standing()
+    plan = plan_bake("clip", clip, rig, bone_map, proxy, spec, mesh(), None)
+    on_edge = rolled(clip, spec, math.radians(13))
+
+    check = feet_near_ground(plan, measured_feet(plan, 0.012), on_edge, spec)
+
+    assert check.failures == ("no flat contact frame",)
+    assert "stand on an edge or corner, not judged, at most +12.0 mm" in check.measured

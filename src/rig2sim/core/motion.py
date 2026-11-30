@@ -222,6 +222,24 @@ def sole_heights(spec: PhysicsProxySpec, poses: dict[str, g.Pose]) -> dict[str, 
     return heights
 
 
+def sole_corner_heights(
+    spec: PhysicsProxySpec, poses: dict[str, g.Pose]
+) -> dict[str, tuple[float, ...]]:
+    """The four corners of the underside of each foot's box Collider. On a foot that stands flat
+    all four are at the ground; on one rolled onto an edge or a corner the others are up."""
+    heights: dict[str, tuple[float, ...]] = {}
+    for side in ("right", "left"):
+        foot = spec.link(f"{side}_foot")
+        box = foot.collider
+        assert isinstance(box, Box)
+        heights[side] = tuple(
+            g.transform(poses[foot.name], g.add(box.center, corner))[2]
+            for corner in _corners(box.half_extents)
+            if corner[2] < 0
+        )
+    return heights
+
+
 def _corners(half: g.Vector) -> list[g.Vector]:
     return [
         (sx * half[0], sy * half[1], sz * half[2])

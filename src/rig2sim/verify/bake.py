@@ -4,9 +4,10 @@ rendered the same way to compare, and build/report/.
 
 The final checkpoint is the last checkpoint of the newest full training run (`final_checkpoint`).
 blender/bake.py keys and renders each BakePlan; core/bake.py and core/secondary.py judge what it
-measured. M5's checks gate the Rollout's Bake. The ReferenceMotion's Bake is there to compare by
-eye, so its checks are reported and gate nothing. VisualClipping is left to the eye: nothing here
-tests it.
+measured. M5's checks gate both Bakes (user, 2026-11-30); the checks of the PhysicsProxy's own
+motion (soles, only the feet on the ground, no Penetration) run on the Rollout, since `verify fast`
+already holds the ReferenceMotion to them. The SecondaryMotion chains are reported, never failed.
+VisualClipping is left to the eye: nothing here tests it.
 """
 
 import dataclasses
@@ -54,8 +55,6 @@ TASK = "proxy"
 BAKE_DIR = BUILD_DIR / "bake"
 REPORT_DIR = BUILD_DIR / "report"
 BAKE_SCRIPT = REPO_ROOT / "src" / "rig2sim" / "blender" / "bake.py"
-GATED = "rollout"
-"""The Bake whose checks decide whether the tier passes."""
 
 
 def final_checkpoint(runs: Path) -> Path | None:
@@ -175,12 +174,12 @@ def run_bake() -> int:
         return 1
     failed = False
     for name, (checks, chains) in results.items():
-        print(f"\n== Bake of the {name}{'' if name == GATED else ' (reported, not gated)'} ==")
+        print(f"\n== Bake of the {name} ==")
         for check in checks:
             print(f"{'FAIL' if check.failures else 'PASS'}  {check.name}: {check.measured}")
             for failure in check.failures:
                 print(f"      {failure}")
-            failed |= bool(check.failures) and name == GATED
+            failed |= bool(check.failures)
         for line in chain_lines(chains):
             print(line)
     print(f"\nReport         {REPORT_DIR.relative_to(REPO_ROOT).as_posix()}/report.md")
@@ -361,9 +360,8 @@ def render_report(
         "",
     ]
     for name, (checks, chains) in results.items():
-        gate = "" if name == GATED else " (reported, not gated)"
         rows += [
-            f"## Bake of the {name}{gate}",
+            f"## Bake of the {name}",
             "",
             "| Check | Result | Measured |",
             "|---|---|---|",

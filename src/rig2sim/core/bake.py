@@ -30,7 +30,13 @@ from rig2sim.core.bone_map import BoneMap, CanonicalJoint
 from rig2sim.core.config import Config, ProxyConfig
 from rig2sim.core.intake import Check, classify_bones, foot_bones
 from rig2sim.core.mesh import MeshStatistics
-from rig2sim.core.motion import Clip, joint_steps, poses_of, sole_heights
+from rig2sim.core.motion import (
+    Clip,
+    joint_steps,
+    poses_of,
+    sole_corner_heights,
+    sole_heights,
+)
 from rig2sim.core.proxy import STOCK_LINKS, anchor_bones
 from rig2sim.core.proxy_spec import UP, PhysicsProxySpec, rest_poses
 from rig2sim.core.skeleton import VisualSkeleton
@@ -410,7 +416,7 @@ def bake_checks(
         _segment_directions(plan, measured, clip, segments_of),
         _copies(measured),
         _steps(plan, measured, reference),
-        _feet(plan, measured, clip, spec),
+        feet_near_ground(plan, measured, clip, spec),
     ]
     return tuple(checks)
 
@@ -619,29 +625,48 @@ def _steps(plan: BakePlan, measured: BakeMeasurements, reference: Clip) -> Check
     )
 
 
-def _feet(plan: BakePlan, measured: BakeMeasurements, clip: Clip, spec: PhysicsProxySpec) -> Check:
-    contacts = 0
+def feet_near_ground(
+    plan: BakePlan, measured: BakeMeasurements, clip: Clip, spec: PhysicsProxySpec
+) -> Check:
+    """On a contact frame where the foot stands flat, every corner of its sole within the ground
+    tolerance, the VisualRig foot's lowest vertex is within that tolerance of the ground too. A
+    foot rolled onto an edge or a corner of its box Collider is reported and not judged: the
+    VisualRig wears a heeled shoe, whose heel tip sits 44 mm inside the box's outer edge, so at 13
+    deg of roll the Collider's corner touches while the heel tip is 10 to 12 mm up, as the stock
+    clip has the foot (measured on the ReferenceMotion's frames 115 to 119 and 222 to 224,
+    build/checks/polish/foot/; accepted with that reason, 2026-11-30)."""
+    flat = tilted = 0
     worst = (0.0, "", 0)
+    worst_tilted = (0.0, "", 0)
     failures: list[str] = []
     for frame in range(clip.frames):
-        soles = sole_heights(spec, poses_of(clip, frame))
-        for side, sole in soles.items():
+        poses = poses_of(clip, frame)
+        corners = sole_corner_heights(spec, poses)
+        for side, sole in sole_heights(spec, poses).items():
             if sole > CONTACT_SOLE_HEIGHT_M:
                 continue
-            contacts += 1
             lowest = measured.foot_lowest_m[side][plan.lead_in + frame]
+            if max(corners[side]) > GROUND_TOLERANCE_M:
+                tilted += 1
+                if abs(lowest) > abs(worst_tilted[0]):
+                    worst_tilted = (lowest, side, frame)
+                continue
+            flat += 1
             if abs(lowest) > abs(worst[0]):
                 worst = (lowest, side, frame)
-            if abs(lowest) > GROUND_TOLERANCE_M and len(failures) < 5:
+            if abs(lowest) > GROUND_TOLERANCE_M:
                 failures.append(
                     f"the {side} foot's lowest vertex is at {lowest * 1000:+.1f} mm "
                     f"at frame {frame}"
                 )
+    shown = (*failures[:5], *([f"and {len(failures) - 5} more"] if len(failures) > 5 else []))
     return Check(
-        name="feet within 1 cm of the ground on contact frames",
-        measured=f"{contacts} foot-frames in contact (sole within "
-        f"{CONTACT_SOLE_HEIGHT_M * 1000:g} mm of the ground); the lowest vertex at most "
-        f"{worst[0] * 1000:+.1f} mm ({worst[1] or 'none'}, frame {worst[2]}), limit "
-        f"{GROUND_TOLERANCE_M * 1000:g} mm",
-        failures=tuple(failures) or (() if contacts else ("no contact frame",)),
+        name="feet within 1 cm of the ground on flat contact frames",
+        measured=f"{flat + tilted} foot-frames in contact (sole within "
+        f"{CONTACT_SOLE_HEIGHT_M * 1000:g} mm of the ground); {flat} stand flat, the lowest "
+        f"vertex at most {worst[0] * 1000:+.1f} mm ({worst[1] or 'none'}, frame {worst[2]}), "
+        f"limit {GROUND_TOLERANCE_M * 1000:g} mm; {tilted} stand on an edge or corner, not "
+        f"judged, at most {worst_tilted[0] * 1000:+.1f} mm ({worst_tilted[1] or 'none'}, frame "
+        f"{worst_tilted[2]})",
+        failures=tuple(shown) or (() if flat else ("no flat contact frame",)),
     )
