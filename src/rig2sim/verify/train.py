@@ -1,10 +1,16 @@
-"""`verify train`: a fixed-seed short training run, measured against perf/history.jsonl."""
+"""`verify train`: a fixed-seed short training run, measured against perf/history.jsonl. One
+training run at a time: a run refuses to start while another holds TRAIN_LOCK."""
 
+import msvcrt
+import os
 import re
 import sys
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Final
 
 from rig2sim.core.clip import ClipFraming, judge_framing
 from rig2sim.core.export import ExportedPolicySpec, judge_export
@@ -35,6 +41,11 @@ from rig2sim.verify.process import run_logged
 from rig2sim.verify.repo import BUILD_DIR, PERF_HISTORY, REPO_ROOT, environment_script
 from rig2sim.verify.simulator import TASKS, Task, sim_environment, sync_sim_group
 
+TRAIN_LOCK: Final = BUILD_DIR / "train.lock"
+LOCKED_BYTE: Final = 1 << 20
+"""The byte the lock holds, past the holder's note: Windows keeps other processes from reading a
+locked byte."""
+
 CLIP_SECONDS = 10
 CLIP_CAMERA_EYE_M = (2.5, 2.5, 0.6)
 """Where the clip camera sits relative to the robot's root Link, which it follows and looks at."""
@@ -57,11 +68,58 @@ def full_run_iterations(num_envs: int) -> int:
     return iterations
 
 
+class TrainingLockedError(Exception):
+    """Another training run holds the lock. The message is its note."""
+
+
+@contextmanager
+def training_lock(note: str, path: Path) -> Generator[None]:
+    """Hold the training lock, with `note` in the file to name the holder. The operating system
+    releases the lock when the holding process ends, so the file a crashed run leaves behind does
+    not block the next one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as file:
+        file.seek(LOCKED_BYTE)
+        try:
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            file.seek(0)
+            raise TrainingLockedError(file.read().decode("utf-8").strip()) from None
+        try:
+            file.seek(0)
+            file.truncate()
+            file.write(note.encode("utf-8"))
+            file.flush()
+            yield
+        finally:
+            file.seek(LOCKED_BYTE)
+            msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 def run_train(
     *, task: str, num_envs: int, rebaseline_reason: str | None, clip: bool, full: bool
 ) -> int:
     """`full` trains for the stock task's full run, FULL_RUN_ENV_STEPS, instead of the task's
     short fixed run. Its PerfRecord compares only with other runs of the same length and envs."""
+    started = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    note = f"verify train --task {task}, process {os.getpid()}, started {started}"
+    try:
+        with training_lock(note, TRAIN_LOCK):
+            return _train(
+                task=task,
+                num_envs=num_envs,
+                rebaseline_reason=rebaseline_reason,
+                clip=clip,
+                full=full,
+            )
+    except TrainingLockedError as holder:
+        print(f"FAIL: another training run holds {TRAIN_LOCK}: {holder}")
+        return 1
+
+
+def _train(
+    *, task: str, num_envs: int, rebaseline_reason: str | None, clip: bool, full: bool
+) -> int:
     spec = TASKS[task]
     iterations = full_run_iterations(num_envs) if full else spec.iterations
     environment = sim_environment()
