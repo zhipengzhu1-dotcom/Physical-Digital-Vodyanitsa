@@ -13,16 +13,21 @@ from pydantic import ValidationError
 from visual_rigs import skeleton
 
 from rig2sim.core import geometry as g
-from rig2sim.core.bone_map import propose_bone_map
-from rig2sim.core.config import load_config
+from rig2sim.core.bone_map import CanonicalJoint, propose_bone_map
+from rig2sim.core.config import JointConfig, load_config
+from rig2sim.core.description import collider_bounds
 from rig2sim.core.proxy import LinkFit, build_proxy, dof_names, rigid_carrier
 from rig2sim.core.proxy_spec import (
+    Dof,
     PhysicsProxySpec,
+    centre_of_mass_height,
     collider_distance,
+    leg_length,
     link_poses,
     moved_inertias,
     non_adjacent_pairs,
     place,
+    placed,
     rest_poses,
 )
 from rig2sim.core.skeleton import Bone
@@ -309,17 +314,9 @@ def test_a_second_root_fails() -> None:
     assert "2 root Links: pelvis, torso" in refused(cut)
 
 
-@settings(max_examples=10, deadline=None)
-@given(total_mass_kg=st.floats(30.0, 90.0), limb_radius=st.floats(0.6, 1.4))
-def test_every_dof_keeps_the_stock_natural_frequency_and_damping_ratio(
-    total_mass_kg: float, limb_radius: float
-) -> None:
-    """Gains scale with the inertia each DOF moves, armature included, so stiffness over that
-    inertia and the damping ratio are the published ones on the stock humanoid's inertia."""
-    spec, _ = build(limb_radius, total_mass_kg=total_mass_kg)
-    moved = moved_inertias(spec)
-    published = {
-        dof: (settings_.stiffness, settings_.damping, inertia)
+def _published() -> dict[str, tuple[CanonicalJoint, JointConfig, float]]:
+    return {
+        dof: (joint, settings_, inertia)
         for joint, settings_ in PROXY.joints.items()
         for dof, inertia in zip(
             dof_names(joint, len(settings_.lower_deg)),
@@ -327,12 +324,86 @@ def test_every_dof_keeps_the_stock_natural_frequency_and_damping_ratio(
             strict=True,
         )
     }
-    for link in spec.links:
-        for dof in link.joint.dofs if link.joint else ():
-            stiffness, damping, stock = published[dof.name]
-            hers = moved[dof.name] + dof.armature
-            theirs = stock + dof.armature
-            assert dof.stiffness / hers == pytest.approx(stiffness / theirs, rel=1e-9)
-            assert dof.damping / math.sqrt(dof.stiffness * hers) == pytest.approx(
-                damping / math.sqrt(stiffness * theirs), rel=1e-9
+
+
+def _dofs(spec: PhysicsProxySpec) -> list[Dof]:
+    return [dof for link in spec.links for dof in (link.joint.dofs if link.joint else ())]
+
+
+@settings(max_examples=10, deadline=None)
+@given(total_mass_kg=st.floats(30.0, 90.0), limb_radius=st.floats(0.6, 1.4))
+def test_arm_trunk_and_neck_dofs_keep_the_stock_natural_frequency_and_damping_ratio(
+    total_mass_kg: float, limb_radius: float
+) -> None:
+    """Their gains scale with the inertia each DOF moves, armature included, so stiffness over
+    that inertia and the damping ratio are the published ones on the stock humanoid's inertia."""
+    spec, _ = build(limb_radius, total_mass_kg=total_mass_kg)
+    moved = moved_inertias(spec)
+    published = _published()
+    checked = 0
+    for dof in _dofs(spec):
+        joint, settings_, stock = published[dof.name]
+        if joint.is_leg:
+            continue
+        hers = moved[dof.name] + dof.armature
+        theirs = stock + dof.armature
+        assert dof.stiffness / hers == pytest.approx(settings_.stiffness / theirs, rel=1e-9)
+        assert dof.damping / math.sqrt(dof.stiffness * hers) == pytest.approx(
+            settings_.damping / math.sqrt(settings_.stiffness * theirs), rel=1e-9
+        )
+        checked += 1
+    assert checked == 14
+
+
+@settings(max_examples=10, deadline=None)
+@given(total_mass_kg=st.floats(30.0, 90.0), limb_radius=st.floats(0.6, 1.4))
+def test_leg_dofs_have_the_stock_stance_authority(total_mass_kg: float, limb_radius: float) -> None:
+    """Hip, knee and ankle stiffness over m g h, h the centre-of-mass height, is the stock
+    humanoid's, and damping scales with stiffness."""
+    spec, _ = build(limb_radius, total_mass_kg=total_mass_kg)
+    weight_moment = total_mass_kg * centre_of_mass_height(spec)
+    stock = PROXY.stock.total_mass_kg * PROXY.stock.com_height_m
+    published = _published()
+    legs = [dof for dof in _dofs(spec) if published[dof.name][0].is_leg]
+    assert len(legs) == 14
+    for dof in legs:
+        settings_ = published[dof.name][1]
+        assert dof.stiffness / weight_moment == pytest.approx(settings_.stiffness / stock, rel=1e-9)
+        assert dof.damping / dof.stiffness == pytest.approx(
+            settings_.damping / settings_.stiffness, rel=1e-9
+        )
+
+
+@settings(max_examples=10, deadline=None)
+@given(total_mass_kg=st.floats(30.0, 90.0), limb_radius=st.floats(0.6, 1.4))
+def test_every_effort_limit_is_its_gear_times_one_mass_and_leg_length_ratio(
+    total_mass_kg: float, limb_radius: float
+) -> None:
+    spec, _ = build(limb_radius, total_mass_kg=total_mass_kg)
+    ratio = (
+        total_mass_kg * leg_length(spec) / (PROXY.stock.total_mass_kg * PROXY.stock.leg_length_m)
+    )
+    published = _published()
+    for dof in _dofs(spec):
+        assert dof.effort_limit == pytest.approx(published[dof.name][1].gear * ratio, rel=1e-9)
+
+
+def test_the_centre_of_mass_height_is_measured_from_the_lowest_collider_point() -> None:
+    """Lifting the whole body leaves it unchanged; it lies within the body's height."""
+    spec, _ = build()
+    lifted = PhysicsProxySpec.model_validate(
+        spec.model_dump()
+        | {
+            "links": tuple(
+                link.model_copy(update={"origin": g.add(link.origin, (0.0, 0.0, 0.3))})
+                for link in spec.links
             )
+        }
+    )
+    assert centre_of_mass_height(lifted) == pytest.approx(centre_of_mass_height(spec), abs=1e-12)
+    assert 0.3 < centre_of_mass_height(spec) / _height(spec) < 0.7
+
+
+def _height(spec: PhysicsProxySpec) -> float:
+    bounds = [collider_bounds(placed(link)) for link in spec.links]
+    return max(high[2] for _, high in bounds) - min(low[2] for low, _ in bounds)

@@ -439,6 +439,30 @@ def rest_poses(spec: PhysicsProxySpec) -> dict[str, g.Pose]:
     return link_poses(spec, rest_positions(spec))
 
 
+def leg_length(spec: PhysicsProxySpec) -> float:
+    """m: hip to knee to ankle, between the left leg's Link origins. The L of m g L."""
+    thigh, shin, foot = (spec.link(f"left_{name}").origin for name in ("thigh", "shin", "foot"))
+    return g.norm(g.sub(shin, thigh)) + g.norm(g.sub(foot, shin))
+
+
+def centre_of_mass_height(spec: PhysicsProxySpec) -> float:
+    """m: the centre of mass above the lowest Collider point at the zero pose, standing straight
+    with the limbs down, where the stock humanoid's is measured. The h of m g h."""
+    mass = sum(link.mass for link in spec.links)
+    # Every Link frame has the world axes at the zero pose.
+    centre = sum(link.mass * (link.origin[2] + link.center_of_mass[2]) for link in spec.links)
+    bottom = min(_lowest(placed(link)) for link in spec.links)
+    return centre / mass - bottom
+
+
+def _lowest(collider: Collider) -> float:
+    if isinstance(collider, Capsule):
+        return min(collider.start[2], collider.end[2]) - collider.radius
+    if isinstance(collider, Sphere):
+        return collider.center[2] - collider.radius
+    return collider.center[2] - collider.half_extents[2]
+
+
 @dataclass(frozen=True)
 class OrientedBox:
     center: g.Vector

@@ -35,6 +35,11 @@ class CanonicalJoint(StrEnum):
         return self.value.startswith(("left_", "right_"))
 
     @property
+    def is_leg(self) -> bool:
+        """A hip, knee or ankle: the joints that hold the body up in stance."""
+        return self.value.endswith(("_hip", "_knee", "_ankle"))
+
+    @property
     def mirrored(self) -> "CanonicalJoint":
         """The same joint on the other side. A joint on the centre line is its own mirror."""
         if not self.is_limb:

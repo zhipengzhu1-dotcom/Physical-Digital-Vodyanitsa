@@ -4,6 +4,7 @@ RandomAction, plus LimpDrop and RandomActionFullRange, which are measured and ne
 definitions and judges them."""
 
 import math
+from pathlib import Path
 from typing import Any, Final, Literal
 
 from pydantic import (
@@ -15,16 +16,13 @@ from pydantic import (
     model_validator,
 )
 
+from rig2sim.core.perf import RecordedStack
 from rig2sim.core.stack import Frozen
 from rig2sim.core.thresholds import (
-    DROP_MAX_LIMIT_OVERSHOOT_RAD,
     DROP_MAX_LINK_SPEED_M_S,
     DROP_MAX_SETTLED_LINK_SPEED_M_S,
-    PENETRATION_BASE_M,
-    PENETRATION_SPEED_FACTOR,
-    RANDOM_ACTION_MAX_LIMIT_OVERSHOOT_RAD,
     RANDOM_ACTION_MAX_LINK_SPEED_M_S,
-    RANDOM_ACTION_PENETRATION_SHARE_OF_SMALLEST_RADIUS,
+    STOCK_RELATIVE_MARGIN,
     ZERO_G_MAX_JOINT_DRIFT_RAD,
     ZERO_G_MAX_LINK_SPEED_M_S,
 )
@@ -39,6 +37,8 @@ PHASES: Final[tuple[Phase, ...]] = ("ZeroGHold", "Drop", "RandomAction")
   a newly initialised Policy draws, through the task's action mapping: the stock AMP agent's
   policy network, built with the phase's seed, acting on the task's observations.
 """
+STOCK_RELATIVE_PHASES: Final[tuple[Phase, ...]] = ("Drop", "RandomAction")
+"""Judged against the stock body on the same test (core/thresholds.py STOCK_RELATIVE_MARGIN)."""
 MEASURED_PHASES: Final[tuple[Phase, ...]] = ("LimpDrop", "RandomActionFullRange")
 """Measured and reported, never judged.
 
@@ -95,20 +95,21 @@ class SmokePhaseResult(Frozen):
     """Joint-steps where PhysX's rotation vector flipped and the measurement undid it."""
     limit_overshoot_by_dof_rad: dict[str, float]
     link_speed_by_link_m_s: dict[str, float]
-    smallest_collider_radius_m: PositiveFloat
-    """The smallest radius of a sphere or capsule, or half extent of a box, over the Colliders."""
+    thickness_by_link_m: dict[str, PositiveFloat]
+    """Each Link's thinnest Collider's full thickness: a sphere's or capsule's diameter, a box's
+    smallest edge."""
     max_penetration_m: NonNegativeFloat
     deepest_contact: tuple[str, str, NonNegativeFloat, NonNegativeInt] | None
-    """The deepest contact deeper than PENETRATION_BASE_M: its two Links (or the ground), its
-    approach speed and its step. None when no contact went deeper."""
-    penetration_excess_m: float | None
-    """How far the contact furthest over the Penetration rule goes past what the rule allows.
-    Negative when every contact is within it. None when no contact is deeper than the rule's
-    base, which no approach speed can break."""
-    worst_contact_depth_m: NonNegativeFloat
-    worst_contact_approach_m_s: NonNegativeFloat
-    """Approach speed: the two bodies' relative velocity along the contact normal, two steps before
-    the step that reports the contact."""
+    """The deepest contact: its two Links (or the ground), its approach speed and its step. None
+    when no contact overlapped. Approach speed is the two bodies' relative velocity along the
+    contact normal, two steps before the step that reports the contact."""
+    max_thickness_share: NonNegativeFloat
+    """Over every contact, its depth over the full thickness of the thinner of its two Links (the
+    ground has none). Above 1, a Collider went into another, or into the ground, deeper than its
+    own full thickness."""
+    thickness_contact: tuple[str, str, NonNegativeFloat, NonNegativeInt] | None
+    """The contact with the largest share: its two Links (or the ground), its depth and its
+    step."""
     settled_link_speed_m_s: NonNegativeFloat
     """The largest per-env mean Link speed over the last SETTLE_WINDOW_STEPS steps."""
     contacts: int
@@ -135,25 +136,56 @@ class SmokePhaseResult(Frozen):
         return self.envs * self.steps / self.physics_wall_s
 
 
-def random_action_overshoot_limit_rad(dof: str) -> float:
-    """RandomAction: a DOF may pass its limit as far as the stock body's same DOF does under the
-    same test, with margin (core/thresholds.py), and never less than the Drop allows."""
-    return max(DROP_MAX_LIMIT_OVERSHOOT_RAD, RANDOM_ACTION_MAX_LIMIT_OVERSHOOT_RAD.get(dof, 0.0))
+class StockSmokeRecord(Frozen):
+    """The stock body's result on one SmokeTest phase, measured once per StackPin, so the
+    PhysicsProxy's can be judged against it (user, 2026-11-30). Kept in perf/stock-smoke.jsonl.
+    A change to the stock body or to the SmokeTest needs those records deleted and measured again:
+    the StackPin does not see it."""
+
+    stack: RecordedStack
+    result: SmokePhaseResult
 
 
-def random_action_penetration_limit_m(smallest_collider_radius_m: float) -> float:
-    """RandomAction: a contact may sink less than the robot's smallest Collider radius, so no
-    Collider passes through another or the ground."""
-    return RANDOM_ACTION_PENETRATION_SHARE_OF_SMALLEST_RADIUS * smallest_collider_radius_m
+def load_stock_records(path: Path) -> list[StockSmokeRecord]:
+    if not path.exists():
+        return []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [StockSmokeRecord.model_validate_json(line) for line in lines if line.strip()]
 
 
-def penetration_allowed_m(approach_m_s: float, dt_s: float) -> float:
-    """The Penetration rule: depth at most 1 cm plus k times approach speed times the step."""
-    return PENETRATION_BASE_M + PENETRATION_SPEED_FACTOR * approach_m_s * dt_s
+def append_stock_record(path: Path, record: StockSmokeRecord) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8", newline="\n") as file:
+        file.write(record.model_dump_json() + "\n")
 
 
-def judge(result: SmokePhaseResult) -> list[str]:
-    """The failures of a judged phase. A measured phase has none."""
+def same_test(a: SmokePhaseResult, b: SmokePhaseResult) -> bool:
+    """The same phase, seed, length, step and solver settings."""
+    return (
+        (a.phase, a.seed, a.envs, a.steps, a.solver_position_iterations)
+        == (b.phase, b.seed, b.envs, b.steps, b.solver_position_iterations)
+        and math.isclose(a.dt_s, b.dt_s, rel_tol=1e-9)
+        and all(
+            math.isclose(x, y, rel_tol=1e-6)
+            for x, y in zip(a.contact_offsets_m, b.contact_offsets_m, strict=True)
+        )
+    )
+
+
+def stock_result(
+    records: list[StockSmokeRecord], stack: RecordedStack, result: SmokePhaseResult
+) -> SmokePhaseResult | None:
+    """The stock body's result on the test `result` ran, at a StackPin that simulates like
+    `stack`, or None when it has not been measured."""
+    for record in records:
+        if record.stack.trains_like(stack) and same_test(record.result, result):
+            return record.result
+    return None
+
+
+def judge(result: SmokePhaseResult, stock: SmokePhaseResult | None = None) -> list[str]:
+    """The failures of a judged phase. A measured phase has none. Drop and RandomAction need
+    `stock`, the stock body's result on the same test."""
     if result.phase in MEASURED_PHASES:
         return []
     failures: list[str] = []
@@ -165,7 +197,7 @@ def judge(result: SmokePhaseResult) -> list[str]:
             f"{result.contact_capacity}, so Penetration may go unreported"
         )
 
-    def at_most(what: str, value: float, limit: float, unit: str, scale: float = 1.0) -> None:
+    def under(what: str, value: float, limit: float, unit: str, scale: float = 1.0) -> None:
         if not value < limit:
             failures.append(
                 f"{what} {value * scale:.3g} {unit} is not under {limit * scale:g} {unit}"
@@ -173,41 +205,42 @@ def judge(result: SmokePhaseResult) -> list[str]:
 
     degrees = 180 / math.pi
     if result.phase == "ZeroGHold":
-        at_most("Link speed", result.max_link_speed_m_s, ZERO_G_MAX_LINK_SPEED_M_S, "m/s")
-        at_most(
-            "joint drift", result.max_joint_drift_rad, ZERO_G_MAX_JOINT_DRIFT_RAD, "deg", degrees
-        )
+        under("Link speed", result.max_link_speed_m_s, ZERO_G_MAX_LINK_SPEED_M_S, "m/s")
+        under("joint drift", result.max_joint_drift_rad, ZERO_G_MAX_JOINT_DRIFT_RAD, "deg", degrees)
         return failures
-    if result.phase == "RandomAction":
-        at_most("Link speed", result.max_link_speed_m_s, RANDOM_ACTION_MAX_LINK_SPEED_M_S, "m/s")
-        for dof, over in result.limit_overshoot_by_dof_rad.items():
-            limit = random_action_overshoot_limit_rad(dof)
-            at_most(f"{dof} limit overshoot", over, limit, "deg", degrees)
-        at_most(
-            "Penetration",
-            result.max_penetration_m,
-            random_action_penetration_limit_m(result.smallest_collider_radius_m),
-            "mm",
-            1000,
+    if stock is None or not same_test(stock, result):
+        raise ValueError(f"{result.phase} is judged against the stock body on the same test")
+    speed_cap = (
+        RANDOM_ACTION_MAX_LINK_SPEED_M_S
+        if result.phase == "RandomAction"
+        else DROP_MAX_LINK_SPEED_M_S
+    )
+    under("Link speed", result.max_link_speed_m_s, speed_cap, "m/s")
+    if result.max_thickness_share > 1 and result.thickness_contact is not None:
+        first, second, depth, step = result.thickness_contact
+        failures.append(
+            f"pass-through: {first} and {second} {depth * 1000:.1f} mm deep at step {step}, "
+            f"{result.max_thickness_share:.2f} times the thinner Collider's full thickness"
         )
-        return failures
-    at_most("Link speed", result.max_link_speed_m_s, DROP_MAX_LINK_SPEED_M_S, "m/s")
-    at_most(
-        "joint-limit overshoot",
+
+    def within_stock(what: str, value: float, theirs: float, unit: str, scale: float) -> None:
+        limit = STOCK_RELATIVE_MARGIN * theirs
+        if value > limit:
+            failures.append(
+                f"{what} {value * scale:.3g} {unit} is over {STOCK_RELATIVE_MARGIN:g} times the "
+                f"stock body's {theirs * scale:.3g} {unit}"
+            )
+
+    within_stock("Penetration", result.max_penetration_m, stock.max_penetration_m, "mm", 1000)
+    within_stock(
+        "limit overshoot",
         result.max_limit_overshoot_rad,
-        DROP_MAX_LIMIT_OVERSHOOT_RAD,
+        stock.max_limit_overshoot_rad,
         "deg",
         degrees,
     )
-    if result.penetration_excess_m is not None and result.penetration_excess_m > 0:
-        allowed = penetration_allowed_m(result.worst_contact_approach_m_s, result.dt_s)
-        failures.append(
-            f"Penetration {result.worst_contact_depth_m * 1000:.1f} mm at an approach of "
-            f"{result.worst_contact_approach_m_s:.2f} m/s is over the {allowed * 1000:.1f} mm "
-            f"the rule allows"
-        )
     if result.phase == "Drop":
-        at_most(
+        under(
             "settled Link speed",
             result.settled_link_speed_m_s,
             DROP_MAX_SETTLED_LINK_SPEED_M_S,

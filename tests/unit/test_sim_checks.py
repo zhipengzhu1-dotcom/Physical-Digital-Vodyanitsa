@@ -3,12 +3,13 @@ PhysicsProxySpec, and the proportions it compares with the stock humanoid. Synth
 
 import math
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
 from proxy_rigs import body
 
-from rig2sim.core.bone_map import propose_bone_map
+from rig2sim.core.bone_map import CanonicalJoint, propose_bone_map
 from rig2sim.core.comparison import proportions
 from rig2sim.core.config import load_config
 from rig2sim.core.description import (
@@ -18,22 +19,24 @@ from rig2sim.core.description import (
     DescribedLink,
     round_trip_differences,
 )
+from rig2sim.core.perf import RecordedStack
 from rig2sim.core.proxy import build_proxy
 from rig2sim.core.proxy_spec import PhysicsProxySpec, placed
 from rig2sim.core.smoke import (
     SmokePhaseResult,
+    StockSmokeRecord,
+    append_stock_record,
     judge,
-    penetration_allowed_m,
-    random_action_overshoot_limit_rad,
-    random_action_penetration_limit_m,
+    load_stock_records,
+    stock_result,
 )
+from rig2sim.core.stack import load_stack_pin
 from rig2sim.core.thresholds import (
-    PENETRATION_BASE_M,
-    PENETRATION_SPEED_FACTOR,
     RANDOM_ACTION_MAX_LINK_SPEED_M_S,
+    STOCK_RELATIVE_MARGIN,
     ZERO_G_MAX_LINK_SPEED_M_S,
 )
-from rig2sim.verify.repo import CONFIG
+from rig2sim.verify.repo import CONFIG, STACK_TOML
 
 
 def spec() -> PhysicsProxySpec:
@@ -197,14 +200,13 @@ def result(**changes: Any) -> SmokePhaseResult:
         "max_joint_drift_rad": 0.5,
         "max_limit_overshoot_rad": math.radians(1),
         "rotation_vector_flips": 0,
-        "deepest_contact": ("right_foot", "ground", 2.0, 40),
         "limit_overshoot_by_dof_rad": {"right_ankle_y": math.radians(1)},
         "link_speed_by_link_m_s": {"right_hand": 12.0},
-        "smallest_collider_radius_m": 0.026,
+        "thickness_by_link_m": {"right_hand": 0.048, "right_foot": 0.06},
         "max_penetration_m": 0.03,
-        "penetration_excess_m": -0.002,
-        "worst_contact_depth_m": 0.02,
-        "worst_contact_approach_m_s": 2.0,
+        "deepest_contact": ("right_foot", "ground", 2.0, 40),
+        "max_thickness_share": 0.5,
+        "thickness_contact": ("right_foot", "ground", 0.03, 40),
         "settled_link_speed_m_s": 0.001,
         "contacts": 1000,
         "max_contacts_per_step": 3500,
@@ -213,13 +215,28 @@ def result(**changes: Any) -> SmokePhaseResult:
     return SmokePhaseResult(**(fields | changes))
 
 
+def stock(**changes: Any) -> SmokePhaseResult:
+    """The stock body on the same test, deeper and further past its limits than `result()`."""
+    return result(
+        **(
+            {
+                "robot": "stock body",
+                "spec_hash": None,
+                "max_penetration_m": 0.04,
+                "max_limit_overshoot_rad": math.radians(2),
+            }
+            | changes
+        )
+    )
+
+
 def test_a_phase_result_round_trips_through_its_json() -> None:
     measured = result()
     assert SmokePhaseResult.model_validate_json(measured.model_dump_json()) == measured
 
 
 def test_a_drop_within_every_limit_passes() -> None:
-    assert judge(result()) == []
+    assert judge(result(), stock()) == []
     assert result().env_steps_per_s == pytest.approx(64 * 500 / 2.5)
 
 
@@ -228,62 +245,59 @@ def test_a_drop_within_every_limit_passes() -> None:
     [
         ({"non_finite": True}, "Blowup"),
         ({"max_link_speed_m_s": 20.0}, "Link speed"),
-        ({"max_limit_overshoot_rad": math.radians(3)}, "joint-limit overshoot"),
-        ({"penetration_excess_m": 0.001}, "Penetration 20.0 mm at an approach of 2.00 m/s"),
+        (
+            {"max_thickness_share": 1.01, "thickness_contact": ("right_hand", "head", 0.05, 9)},
+            "pass-through: right_hand and head 50.0 mm deep at step 9, 1.01 times",
+        ),
         ({"settled_link_speed_m_s": 0.1}, "settled Link speed"),
         ({"max_contacts_per_step": 15360}, "15360 contacts in one step fill the buffer"),
+        ({"max_penetration_m": 0.0501}, "Penetration 50.1 mm is over 1.25 times the stock"),
+        (
+            {"max_limit_overshoot_rad": math.radians(2.51)},
+            "limit overshoot 2.51 deg is over 1.25 times the stock body's 2 deg",
+        ),
     ],
 )
 def test_a_drop_over_one_limit_fails_on_it(change: dict[str, Any], failure: str) -> None:
-    failures = judge(result(**change))
-    assert len(failures) == 1
+    failures = judge(result(**change), stock())
+    assert len(failures) == 1, failures
     assert failures[0].startswith(failure)
 
 
-def test_the_penetration_rule_grows_with_approach_speed() -> None:
-    """Depth at most 1 cm plus k times approach speed times the physics step."""
-    assert penetration_allowed_m(0.0, 1 / 60) == PENETRATION_BASE_M
-    assert penetration_allowed_m(6.0, 1 / 60) == pytest.approx(
-        0.01 + PENETRATION_SPEED_FACTOR * 0.1
+def test_penetration_and_overshoot_may_reach_the_stock_margin() -> None:
+    at_the_margin = result(
+        max_penetration_m=STOCK_RELATIVE_MARGIN * 0.04,
+        max_limit_overshoot_rad=STOCK_RELATIVE_MARGIN * math.radians(2),
     )
+    assert judge(at_the_margin, stock()) == []
 
 
-def test_no_contact_deeper_than_the_rules_base_passes_at_any_depth_reported() -> None:
-    assert judge(result(penetration_excess_m=None, max_penetration_m=0.009)) == []
+def test_a_collider_as_deep_as_its_full_thickness_has_not_passed_through() -> None:
+    assert judge(result(max_thickness_share=1.0), stock()) == []
 
 
-def test_random_action_is_judged_by_its_own_limits_not_the_drops() -> None:
-    """Moving Links never settle and may break the Drop's speed rule for Penetration: neither
-    fails RandomAction, which has a speed limit, a limit per DOF and a depth limit of its own."""
-    radius = 0.026
-    deepest = random_action_penetration_limit_m(radius)
-    moving = result(
-        phase="RandomAction",
-        settled_link_speed_m_s=5.0,
-        max_penetration_m=0.99 * deepest,
-        penetration_excess_m=0.25,
-        smallest_collider_radius_m=radius,
-    )
-    assert judge(moving) == []
-    too_fast = result(
-        phase="RandomAction",
-        max_link_speed_m_s=RANDOM_ACTION_MAX_LINK_SPEED_M_S,
-        max_penetration_m=0.001,
-    )
-    assert judge(too_fast) == [
+def test_drop_and_random_action_need_the_stock_body_on_the_same_test() -> None:
+    with pytest.raises(ValueError, match="same test"):
+        judge(result())
+    for other in (
+        {"seed": 2},
+        {"envs": 4096},
+        {"solver_position_iterations": 8},
+        {"contact_offsets_m": (0.1, 0.1)},
+        {"phase": "RandomAction"},
+    ):
+        with pytest.raises(ValueError, match="same test"):
+            judge(result(), stock(**other))
+
+
+def test_random_action_has_its_own_speed_cap_and_no_settling() -> None:
+    moving = result(phase="RandomAction", settled_link_speed_m_s=5.0)
+    assert judge(moving, stock(phase="RandomAction")) == []
+    too_fast = result(phase="RandomAction", max_link_speed_m_s=RANDOM_ACTION_MAX_LINK_SPEED_M_S)
+    assert judge(too_fast, stock(phase="RandomAction")) == [
         f"Link speed {RANDOM_ACTION_MAX_LINK_SPEED_M_S:.3g} m/s is not under "
         f"{RANDOM_ACTION_MAX_LINK_SPEED_M_S:g} m/s"
     ]
-    over = random_action_overshoot_limit_rad("right_ankle_y")
-    past = result(
-        phase="RandomAction",
-        limit_overshoot_by_dof_rad={"right_ankle_y": over},
-        max_penetration_m=0.001,
-    )
-    assert judge(past)[0].startswith("right_ankle_y limit overshoot")
-    at_the_radius = result(phase="RandomAction", max_penetration_m=radius)
-    assert judge(at_the_radius)[0].startswith("Penetration")
-    assert deepest <= radius
 
 
 def test_the_measured_phases_are_never_judged() -> None:
@@ -299,10 +313,31 @@ def test_zero_g_hold_has_its_own_tighter_limits() -> None:
     ]
 
 
+def test_the_stock_result_is_found_by_test_and_stack(tmp_path: Path) -> None:
+    pin = load_stack_pin(STACK_TOML)
+    here = RecordedStack.of(pin)
+    elsewhere = here.model_copy(
+        update={"nvidia_driver": here.nvidia_driver.model_copy(update={"version": "1.0"})}
+    )
+    path = tmp_path / "stock-smoke.jsonl"
+    append_stock_record(path, StockSmokeRecord(stack=elsewhere, result=stock(seed=1)))
+    append_stock_record(path, StockSmokeRecord(stack=here, result=stock(seed=2)))
+    records = load_stock_records(path)
+    assert stock_result(records, here, result(seed=1)) is None
+    assert stock_result(records, here, result(seed=2)) == stock(seed=2)
+
+
 def test_proportions_of_the_synthetic_proxy() -> None:
     proxy = spec()
     measured = proportions(described(proxy))
     assert measured.total_mass_kg == pytest.approx(sum(link.mass for link in proxy.links))
     assert 1.4 < measured.height_m < 1.7
     assert 0.4 < measured.com_height_over_height < 0.7
-    assert measured.effort_over_mgl == {"hip": None, "knee": None, "ankle": None}
+    stock_humanoid = load_config(CONFIG).proxy.stock
+    gravity = 9.81
+    for group in ("hip", "knee", "ankle"):
+        gear = load_config(CONFIG).proxy.joints[CanonicalJoint(f"left_{group}")].gear
+        assert measured.effort_over_mgl[group] == pytest.approx(
+            gear / (stock_humanoid.total_mass_kg * gravity * stock_humanoid.leg_length_m),
+            rel=1e-3,
+        )

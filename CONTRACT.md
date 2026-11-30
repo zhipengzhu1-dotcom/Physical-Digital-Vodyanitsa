@@ -49,11 +49,12 @@ The `VisualRig` is a skinned mesh. Isaac Lab simulates articulated rigid bodies.
 - Static checks run in `verify fast` (INV-04), with property tests on the generator.
 - `SmokeTest` runs in `verify sim`, 64 envs, 500 physics steps per phase:
   - `ZeroGHold`: gravity off, PD at rest pose. No `Blowup`, `Link` speed under 0.05 m/s, joint drift under 0.5 degrees. This catches overlapping `Collider`s and bad joint frames.
-  - `Drop`: gravity on, random initial tilt. No `Blowup`, `Link` speed under 20 m/s, joint-limit overshoot under 3 degrees, `Penetration` at most 1 cm + k × approach speed × physics step, mean `Link` speed over the last 50 steps under 0.1 m/s.
-  - `RandomAction`: as `Drop`, with drives on and each target drawn across its joint range every control step. Limits from the stock humanoid, its knee and elbow drives authored, under the same test.
+  - `Drop`: gravity on, random initial tilt. No `Blowup`, `Link` speed under 20 m/s, no pass-through (no `Collider` deeper into another, or into the ground, than its own full thickness), mean `Link` speed over the last 50 steps under 0.1 m/s. The deepest `Penetration` and the largest joint-limit overshoot stay within 1.25 × the stock body's on the same test, seed and solver settings.
+  - `RandomAction`: as `Drop` without the settling, with drives on and targets from the task's actions every control step, and a `Link` speed cap of its own.
   - `LimpDrop`: `Drop` with the drives off. Measured and reported, never judged.
   Changed on 2026-11-29 by the user's decisions 1 and 2: one `Penetration` rule replaces the two-tier limit, and `RandomAction` is a gate where a drives-off phase is not.
   Changed in M3.5: `RandomAction` takes its actions from an untrained `Policy` through the task's action mapping, and the full-range version, `RandomActionFullRange`, is measured and never judged.
+  Changed on 2026-11-30 by the user's decision 3: `Drop` and `RandomAction` share one form, absolute (no `Blowup`, the speed cap, no pass-through) and relative to the stock body (1.25 ×). The stock body's numbers are measured once per `StackPin` and kept in `perf/stock-smoke.jsonl`. The speed-scaled `Penetration` rule and the absolute 3 degree overshoot limit are retired.
 - These limits are starting values. Change them only with evidence, in `core/thresholds.py`, with the reason in the commit.
 - **Done-when**: `uv run verify sim` exits 0 on three runs with different seeds.
 
@@ -67,11 +68,13 @@ The `VisualRig` is a skinned mesh. Isaac Lab simulates articulated rigid bodies.
 ### M3.5. A task we own
 - Copy the stock AMP env into `src/rig2sim/sim/`, keeping its BSD-3 header.
 - Fixes: quaternion order converted once, at the loader, through `core/units.py`; revolute drives authored on the `angular` instance; the loader refuses a `ReferenceMotion` whose `PhysicsProxySpec` hash does not match (INV-09).
-- Gains: the published per-radian values of the AMP humanoid MJCF (isaac-sim/IsaacGymEnvs, `assets/mjcf/amp_humanoid.xml`) for the stock body. For the `PhysicsProxy`, each joint's published gains scaled by the inertia that joint moves, not by one global factor. Effort unlimited.
-- `RandomAction`: actions drawn from the `Policy`'s initial distribution through the task's action mapping. Limits per joint, overshoot measured without the rotation-vector flip, a `Penetration` limit below the smallest `Collider` radius, approach speed along the contact normal. The full-range version stays as a measurement only.
+- Gains: the published per-radian values of the AMP humanoid MJCF (isaac-sim/IsaacGymEnvs, `assets/mjcf/amp_humanoid.xml`) for the stock body. For the `PhysicsProxy`, each arm, trunk and neck joint's published gains scaled by the inertia that joint moves, not by one global factor. Changed on 2026-11-30 by the user: her hip, knee and ankle gains scale by her weight moment, mass × g × centre-of-mass height, over the stock's, since scaled by moved inertia her stiffness over that weight moment fell 31 to 61% below the stock's.
+- Effort limits (user, 2026-11-30): the published motor gears on the stock body. The `PhysicsProxy`'s are the gears × (her mass × leg length) / (the stock's), the same ratio on every joint.
+- Action mapping (user, 2026-11-30): actions are clipped to [-1, 1], and each 3-DOF joint's target rotation vector is shortened to at most 175 degrees, short of the 180 degree flip PhysX's rotation vector makes (`sim/amp_env.py: pd_targets`).
+- `RandomAction`: actions drawn from the `Policy`'s initial distribution through the task's action mapping. Overshoot measured without the rotation-vector flip, approach speed along the contact normal, judged by the form in M2. The full-range version stays as a measurement only.
 - Then re-measure the solver settings on the `PhysicsProxy`: the cheapest position-iteration count and contact offset that pass.
 - **Done-when**: `uv run verify sim` passes three seeds on the `PhysicsProxy`. On the stock body, envs spawn within 1 degree of the clip's orientation and all 28 DOFs respond to commands. One AMP run at the stock length on the stock body, with evaluator results and per-joint peak and RMS torque. Training runs do not need a quiet GPU.
-- After it, one more AMP run on the stock body with effort limits set to the published motor gears, reported beside the first. Whether to adopt limits is the user's decision.
+- After it, one more AMP run on the stock body with effort limits set to the published motor gears, reported beside the first. Whether to adopt limits is the user's decision. Adopted on 2026-11-30.
 
 ### M4. Training
 - The task is the stock task with the `PhysicsProxy` and `ReferenceMotion` swapped in (see D1). Default 4096 envs unless M0 measured a better setting.

@@ -58,12 +58,13 @@ def render_spec_report(
         "",
         "A DOF means what it means on the stock humanoid: zero is its zero pose, limbs straight "
         "down. Rest is the VisualRig's rest pose. Limits and armature are the stock humanoid's. "
-        "Stiffness and damping are the stock humanoid's times mass times limb length against it "
-        "(inferred). No effort limits: the stock humanoid has none.",
+        "Drives are the published AMP humanoid's scaled to this body (core/proxy.py "
+        "scaled_drives): effort limits by mass times leg length, leg gains by the weight moment, "
+        "every other DOF's gains by the inertia it moves, all over the stock humanoid's.",
         "",
         "| DOF | Axis | Lower deg | Upper deg | Rest deg | Stiffness N m/rad | "
-        "Damping N m s/rad | Armature |",
-        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "Damping N m s/rad | Armature | Effort limit N m |",
+        "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for link in spec.links:
         for dof in link.joint.dofs if link.joint else ():
@@ -77,6 +78,7 @@ def render_spec_report(
                     f"{dof.stiffness:.0f}",
                     f"{dof.damping:.0f}",
                     f"{dof.armature:g}",
+                    "none" if dof.effort_limit is None else f"{dof.effort_limit:.1f}",
                 )
             )
     return "\n".join(lines) + "\n"

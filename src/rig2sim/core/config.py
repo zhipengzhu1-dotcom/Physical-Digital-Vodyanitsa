@@ -57,7 +57,11 @@ class StockHumanoid(Frozen):
 
     total_mass_kg: PositiveFloat
     leg_length_m: PositiveFloat
-    """Hip to knee to ankle. The ReferenceMotion scales the stock root's travel by leg length."""
+    """Hip to knee to ankle. The ReferenceMotion scales the stock root's travel by leg length,
+    and the PhysicsProxy's effort limits scale by mass times leg length."""
+    com_height_m: PositiveFloat
+    """The centre of mass above the lowest Collider point at the zero pose. The PhysicsProxy's
+    leg gains scale by the weight moment, mass times this."""
     foot_center_m: tuple[float, float, float]
     foot_half_extents_m: tuple[PositiveFloat, PositiveFloat, PositiveFloat]
     """The stock foot's box Collider in the foot Link frame, for where its sole is."""

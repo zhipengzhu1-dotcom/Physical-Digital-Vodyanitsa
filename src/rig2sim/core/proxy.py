@@ -31,7 +31,9 @@ from rig2sim.core.proxy_spec import (
     Link,
     PhysicsProxySpec,
     Sphere,
+    centre_of_mass_height,
     collider_distance,
+    leg_length,
     moved_inertias,
     place,
 )
@@ -233,7 +235,7 @@ def build_proxy(
         solver_position_iterations=config.solver_position_iterations,
         contact_offset_m=config.contact_offset_m,
     )
-    spec = scaled_gains(spec, config)
+    spec = scaled_drives(spec, config)
     fits = tuple(
         LinkFit(
             link=plan.link,
@@ -572,13 +574,26 @@ def _mass_properties(collider: Collider, mass: float) -> tuple[g.Vector, Inertia
     )
 
 
-def scaled_gains(spec: PhysicsProxySpec, config: ProxyConfig) -> PhysicsProxySpec:
-    """Each DOF's published gains times the inertia it moves over the stock humanoid's: the
-    inertia of the Links it turns, armature included, at the zero pose. Stiffness and damping scale
-    alike, so each DOF keeps the stock's natural frequency and damping ratio."""
+def scaled_drives(spec: PhysicsProxySpec, config: ProxyConfig) -> PhysicsProxySpec:
+    """Each DOF's published drive, scaled from the stock humanoid to this body.
+
+    - Effort limit: the published gear times this body's mass times leg length over the stock's,
+      one ratio on every joint (user, 2026-11-30).
+    - Leg gains, hips, knees and ankles: published times this body's weight moment m g h over the
+      stock's, h the centre-of-mass height, so stiffness over m g h, the stance authority, is the
+      stock's (user, 2026-11-30: scaled by moved inertia it came out 31 to 61% below).
+    - Every other DOF's gains: published times the inertia the DOF moves over the stock's, the
+      Links it turns at the zero pose with armature included, so it keeps the stock's natural
+      frequency and damping ratio.
+
+    Stiffness and damping scale alike."""
+    mass = sum(link.mass for link in spec.links)
+    stock = config.stock
+    effort_ratio = mass * leg_length(spec) / (stock.total_mass_kg * stock.leg_length_m)
+    stance_ratio = mass * centre_of_mass_height(spec) / (stock.total_mass_kg * stock.com_height_m)
     moved = moved_inertias(spec)
-    stock = {
-        dof: inertia
+    published = {
+        dof: (joint, settings, inertia)
         for joint, settings in config.joints.items()
         for dof, inertia in zip(
             dof_names(joint, len(settings.lower_deg)),
@@ -588,9 +603,18 @@ def scaled_gains(spec: PhysicsProxySpec, config: ProxyConfig) -> PhysicsProxySpe
     }
 
     def scaled(dof: Dof) -> Dof:
-        ratio = (moved[dof.name] + dof.armature) / (stock[dof.name] + dof.armature)
+        joint, settings, stock_inertia = published[dof.name]
+        ratio = (
+            stance_ratio
+            if joint.is_leg
+            else (moved[dof.name] + dof.armature) / (stock_inertia + dof.armature)
+        )
         return dof.model_copy(
-            update={"stiffness": dof.stiffness * ratio, "damping": dof.damping * ratio}
+            update={
+                "stiffness": settings.stiffness * ratio,
+                "damping": settings.damping * ratio,
+                "effort_limit": settings.gear * effort_ratio,
+            }
         )
 
     links = tuple(

@@ -8,6 +8,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 STACK_TOML = REPO_ROOT / "stack.toml"
 CONFIG = REPO_ROOT / "config" / "vodyanitsa.toml"
 PERF_HISTORY = REPO_ROOT / "perf" / "history.jsonl"
+STOCK_SMOKE = REPO_ROOT / "perf" / "stock-smoke.jsonl"
+"""The stock body's SmokeTest results, measured once per StackPin by `verify sim`."""
 BUILD_DIR = REPO_ROOT / "build"
 DOTENV = REPO_ROOT / ".env"
 ASSETS_DIR = REPO_ROOT / "assets"

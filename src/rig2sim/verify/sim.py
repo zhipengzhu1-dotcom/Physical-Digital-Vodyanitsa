@@ -3,7 +3,9 @@ comparison with the stock humanoid. GPU.
 
 Each Isaac Lab step runs in its own process: writing the USD, describing what Isaac Lab loads
 for the PhysicsProxy and for the stock humanoid, and one process per SmokeTest phase, since the
-phases differ in gravity.
+phases differ in gravity. Drop and RandomAction are judged against the stock body on the same test,
+seed and solver settings: a result kept in perf/stock-smoke.jsonl at this StackPin, or one measured
+now and kept there.
 """
 
 import math
@@ -14,18 +16,24 @@ from pathlib import Path
 from rig2sim.core.comparison import proportions, render_comparison
 from rig2sim.core.description import ArticulationDescription, round_trip_differences
 from rig2sim.core.kinematics_check import KinematicsResult, judge_kinematics
+from rig2sim.core.perf import RecordedStack
 from rig2sim.core.smoke import (
     MEASURED_PHASES,
     PHASES,
+    STOCK_RELATIVE_PHASES,
     SmokePhaseResult,
+    StockSmokeRecord,
+    append_stock_record,
     judge,
-    penetration_allowed_m,
+    load_stock_records,
+    same_test,
+    stock_result,
 )
-from rig2sim.core.thresholds import PENETRATION_BASE_M
+from rig2sim.core.thresholds import STOCK_RELATIVE_MARGIN
 from rig2sim.verify.host import check_stack_pin
 from rig2sim.verify.process import run_logged
 from rig2sim.verify.proxy import PROXY_DIR, SPEC_FILE, build_spec
-from rig2sim.verify.repo import BUILD_DIR, REPO_ROOT
+from rig2sim.verify.repo import BUILD_DIR, REPO_ROOT, STOCK_SMOKE
 from rig2sim.verify.simulator import sim_environment, sync_sim_group
 
 USD_FILE = PROXY_DIR / "proxy.usda"
@@ -35,11 +43,12 @@ def run_sim(*, seed: int) -> int:
     environment = sim_environment()
     if environment is None or not sync_sim_group():
         return 1
-    _, _, drift = check_stack_pin(gpu_required=True)
+    pin, _, drift = check_stack_pin(gpu_required=True)
     for line in drift:
         print(f"StackPin drift: {line}")
     if drift:
         return 1
+    stack = RecordedStack.of(pin)
     spec = build_spec()
     if spec is None:
         return 1
@@ -87,7 +96,31 @@ def run_sim(*, seed: int) -> int:
             return 1
         results.append(SmokePhaseResult.model_validate_json(_read(out)))
 
-    failures = {result.phase: judge(result) for result in results}
+    stock: dict[str, SmokePhaseResult] = {}
+    for result in results:
+        if result.phase not in STOCK_RELATIVE_PHASES:
+            continue
+        found = stock_result(load_stock_records(STOCK_SMOKE), stack, result)
+        if found is None:
+            out = run_dir / f"stock-{result.phase}.json"
+            if not run(
+                "rig2sim.sim.smoke",
+                f"stock-{result.phase}",
+                *("--stock", "body", "--phase", result.phase, "--seed", str(seed)),
+                *("--position-iterations", str(spec.solver_position_iterations)),
+                *("--contact-offset", str(spec.contact_offset_m)),
+                *("--out", str(out)),
+            ):
+                return 1
+            found = SmokePhaseResult.model_validate_json(_read(out))
+            if not same_test(found, result):
+                print(f"FAIL: the stock body's {result.phase} did not run the same test")
+                return 1
+            append_stock_record(STOCK_SMOKE, StockSmokeRecord(stack=stack, result=found))
+            print(f"measured the stock body's {result.phase}, seed {seed}; kept in {STOCK_SMOKE}")
+        stock[result.phase] = found
+
+    failures = {result.phase: judge(result, stock.get(result.phase)) for result in results}
     lines = [
         f"# verify sim, seed {seed}",
         "",
@@ -106,22 +139,32 @@ def run_sim(*, seed: int) -> int:
         "## SmokeTest",
         "",
         "| Phase | Blowup | Link speed max | Joint drift max | Limit overshoot max (flips) | "
-        "Penetration max: deepest contact | Contact furthest over the rule | Settled Link speed "
-        "| Result |",
+        "Penetration max: deepest contact | Depth over the thinner Collider's thickness, max | "
+        "Settled Link speed | Result |",
         "| :--- | :--- | ---: | ---: | ---: | :--- | :--- | ---: | :--- |",
         *(
             f"| {r.phase} | {'yes' if r.non_finite else 'none'} | {r.max_link_speed_m_s:.3g} m/s | "
             f"{math.degrees(r.max_joint_drift_rad):.3g} deg | "
             f"{math.degrees(r.max_limit_overshoot_rad):.3g} deg ({r.rotation_vector_flips}) | "
-            f"{r.max_penetration_m * 1000:.4g} mm: {_deepest(r)} | {_worst_contact(r)} | "
+            f"{r.max_penetration_m * 1000:.4g} mm: {_deepest(r)} | {_thickness(r)} | "
             f"{r.settled_link_speed_m_s:.3g} m/s | {_verdict(r.phase, failures[r.phase])} |"
             for r in results
         ),
         "",
-        f"RandomAction's Penetration limit is under the smallest Collider radius, "
-        f"{results[0].smallest_collider_radius_m * 1000:.1f} mm.",
+        "The stock body on the same tests (perf/stock-smoke.jsonl). The PhysicsProxy's "
+        f"Penetration and limit overshoot stay within {STOCK_RELATIVE_MARGIN:g} times its.",
         "",
-        "## Against the stock humanoid, as Isaac Lab loads both, at rest",
+        "| Phase | Blowup | Link speed max | Limit overshoot max (flips) | "
+        "Penetration max: deepest contact | Depth over the thinner Collider's thickness, max |",
+        "| :--- | :--- | ---: | ---: | :--- | :--- |",
+        *(
+            f"| {r.phase} | {'yes' if r.non_finite else 'none'} | {r.max_link_speed_m_s:.3g} m/s | "
+            f"{math.degrees(r.max_limit_overshoot_rad):.3g} deg ({r.rotation_vector_flips}) | "
+            f"{r.max_penetration_m * 1000:.4g} mm: {_deepest(r)} | {_thickness(r)} |"
+            for r in stock.values()
+        ),
+        "",
+        "## Against the stock humanoid, as Isaac Lab loads both, at the zero pose",
         "",
         *render_comparison(proportions(descriptions["proxy"]), proportions(descriptions["stock"])),
     ]
@@ -134,19 +177,17 @@ def run_sim(*, seed: int) -> int:
     return 0 if passed else 1
 
 
-def _worst_contact(result: SmokePhaseResult) -> str:
-    if result.penetration_excess_m is None:
-        return f"none deeper than {PENETRATION_BASE_M * 1000:g} mm"
-    allowed = penetration_allowed_m(result.worst_contact_approach_m_s, result.dt_s)
-    return (
-        f"{result.worst_contact_depth_m * 1000:.4g} mm at {result.worst_contact_approach_m_s:.3g} "
-        f"m/s, {allowed * 1000:.4g} mm allowed"
-    )
+def _thickness(result: SmokePhaseResult) -> str:
+    if result.thickness_contact is None:
+        return "no contact overlapped"
+    first, second, depth, step = result.thickness_contact
+    share = result.max_thickness_share
+    return f"{share:.2f}: {first} and {second}, {depth * 1000:.4g} mm, step {step}"
 
 
 def _deepest(result: SmokePhaseResult) -> str:
     if result.deepest_contact is None:
-        return f"none deeper than {PENETRATION_BASE_M * 1000:g} mm"
+        return "no contact overlapped"
     first, second, approach, step = result.deepest_contact
     return f"{first} and {second} at {approach:.3g} m/s, step {step}"
 

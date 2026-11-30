@@ -8,7 +8,8 @@ humanoid_amp_env_cfg.py at the pinned commit), copied for the task this repo own
 
 Changed from the stock config: a field holds the PhysicsProxySpec hash the motion must carry (None
 for the stock humanoid); the stock body is sim/stock_body.py's, its knee and elbow drives authored
-where PhysX reads them and the published gains; the ground material takes its Isaac Lab 3.0 name.
+where PhysX reads them, the published gains and gear limits; the ground material takes its Isaac
+Lab 3.0 name.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from isaaclab_physx.physics import PhysxCfg
 from isaaclab_physx.sim.spawners.materials import PhysxRigidBodyMaterialCfg
 from isaaclab_tasks.contrib.humanoid_amp import motions
 
-from rig2sim.sim.stock_body import STOCK_BODY_CFG, with_gear_limits
+from rig2sim.sim.stock_body import STOCK_BODY_CFG
 
 STOCK_DANCE_CLIP = str(Path(motions.__file__).resolve().parent / "humanoid_dance.npz")
 """The stock dance clip. It names no PhysicsProxySpec and drives the stock humanoid only."""
@@ -98,15 +99,6 @@ class AmpEnvCfg(DirectRLEnvCfg):
 
 @configclass
 class StockBodyDanceEnvCfg(AmpEnvCfg):
-    """The stock dance clip on the stock body, effort unlimited as the stock humanoid's is."""
+    """The stock dance clip on the stock body."""
 
     motion_file = STOCK_DANCE_CLIP
-
-
-@configclass
-class StockBodyGearLimitsDanceEnvCfg(StockBodyDanceEnvCfg):
-    """As StockBodyDanceEnvCfg, with each joint's effort limited to its published motor gear."""
-
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        self.scene.robot = with_gear_limits(self.scene.robot)

@@ -32,7 +32,7 @@ from rig2sim.core.motion import (
     overlaps,
     sole_heights,
 )
-from rig2sim.core.proxy_spec import Box, PhysicsProxySpec, link_poses
+from rig2sim.core.proxy_spec import Box, PhysicsProxySpec, leg_length, link_poses
 from rig2sim.core.thresholds import MOTION_DIRECTION_TOLERANCE_RAD
 
 ARM: Final = ("upper_arm", "lower_arm", "hand")
@@ -77,7 +77,7 @@ def retarget(
 ) -> Retargeted:
     source = stock.every(stock.fps // CONTROL_RATE_HZ)
     dofs = {dof.name: dof for link in spec.links if link.joint for dof in link.joint.dofs}
-    scale = _leg_length(spec) / stock_leg_length_m
+    scale = leg_length(spec) / stock_leg_length_m
     torso = source.body_names.index("torso")
     start = source.body_positions[0][torso]
     root = spec.articulation_root
@@ -213,11 +213,6 @@ def _lifted(poses: dict[str, g.Pose], lift: float) -> dict[str, g.Pose]:
 
 def _joint(dof: str) -> str:
     return dof[:-2] if dof[-2:] in ("_x", "_y", "_z") else dof
-
-
-def _leg_length(spec: PhysicsProxySpec) -> float:
-    thigh, shin, foot = (spec.link(f"left_{name}").origin for name in ("thigh", "shin", "foot"))
-    return g.norm(g.sub(shin, thigh)) + g.norm(g.sub(foot, shin))
 
 
 def _abducted(values: dict[str, float], side: str, angle: float) -> dict[str, float]:

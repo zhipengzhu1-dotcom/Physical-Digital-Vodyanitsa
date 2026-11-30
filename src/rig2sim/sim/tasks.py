@@ -9,16 +9,11 @@ import gymnasium as gym
 
 STOCK_BODY_DANCE = "Rig2sim-AMP-Dance-StockBody"
 """The task this repo owns (sim/amp_env.py) with the stock dance clip on the stock body: its knee
-and elbow drives authored, the published gains, effort unlimited (sim/stock_body.py)."""
-STOCK_BODY_GEAR_LIMITS_DANCE = "Rig2sim-AMP-Dance-StockBody-GearLimits"
-"""As STOCK_BODY_DANCE, with each joint's effort limited to its published motor gear."""
+and elbow drives authored, the published gains, effort limited to the gears (sim/stock_body.py)."""
 
 _STOCK_AGENTS = "isaaclab_tasks.contrib.humanoid_amp.agents"
 
-for task_id, config in (
-    (STOCK_BODY_DANCE, "StockBodyDanceEnvCfg"),
-    (STOCK_BODY_GEAR_LIMITS_DANCE, "StockBodyGearLimitsDanceEnvCfg"),
-):
+for task_id, config in ((STOCK_BODY_DANCE, "StockBodyDanceEnvCfg"),):
     if task_id not in gym.registry:
         gym.register(
             id=task_id,

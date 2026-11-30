@@ -6,15 +6,14 @@
 - Gains. The USD writes the published per-radian gains of the AMP humanoid into UsdPhysics drive
   gains, which are per degree, so PhysX holds 57.3 times them (build/checks/m35/step1/). The
   actuator here sets the published values, per radian, from config/vodyanitsa.toml.
-
-Effort stays unlimited unless `with_gear_limits` sets each joint's limit to its motor gear.
+- Effort. Each joint's effort is limited to its published motor gear (user, 2026-11-30); the stock
+  humanoid has none.
 """
 
 from collections.abc import Callable
 from pathlib import Path
 
 from isaaclab.actuators import ImplicitActuatorCfg
-from isaaclab.assets import ArticulationCfg
 from isaaclab.utils import replace
 from isaaclab_assets import HUMANOID_28_CFG
 
@@ -46,18 +45,8 @@ STOCK_BODY_CFG = replace(
             joint_names_expr=[".*"],
             stiffness=_per_dof(lambda settings: settings.stiffness),
             damping=_per_dof(lambda settings: settings.damping),
+            joint_effort_limit=_per_dof(lambda settings: settings.gear),
             joint_velocity_limit={".*": JOINT_VELOCITY_LIMIT_RAD_S},
         ),
     },
 )
-
-
-def with_gear_limits(cfg: ArticulationCfg) -> ArticulationCfg:
-    """`cfg` with each joint's effort limited to its published motor gear, in N m."""
-    body = cfg.actuators["body"]
-    return replace(
-        cfg,
-        actuators={
-            "body": replace(body, joint_effort_limit=_per_dof(lambda settings: settings.gear))
-        },
-    )

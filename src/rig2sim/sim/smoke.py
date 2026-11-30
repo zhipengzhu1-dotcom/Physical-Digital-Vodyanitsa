@@ -9,13 +9,15 @@ Runs inside Isaac Lab, one process per phase, since the phases differ in gravity
         --position-iterations 8 --contact-offset 0.05 --out <result.json>
 
 `--stock plain` is the stock humanoid as Isaac Lab ships it; `--stock body` is the stock body of
-the task this repo owns, its knee and elbow drives authored and the published gains
+the task this repo owns, its knee and elbow drives authored, the published gains and gear limits
 (sim/stock_body.py). Without `--position-iterations` or `--contact-offset` the robot keeps its own.
 
 Penetration comes from PhysX: the separations of the contacts it reports for every Link, with
-each other and with the ground. Each contact's approach speed is its two bodies' relative velocity
-along the contact normal two steps before the step that reports it, the ground counting as still.
-`--scatter` writes every contact deeper than SCATTER_FLOOR_M as depth and approach speed.
+each other and with the ground. Each contact's depth is also taken over the full thickness of the
+thinner of its two Links' Colliders, the ground having none, which shows a Collider passing
+through. Each contact's approach speed is its two bodies' relative velocity along the contact
+normal two steps before the step that reports it, the ground counting as still. `--scatter` writes
+every contact deeper than SCATTER_FLOOR_M as depth and approach speed.
 
 Limit overshoot is how far each DOF's position goes past its limit, without the rotation-vector
 flip. PhysX reports a 3-DOF joint's positions as a rotation vector no longer than 180 deg, so a
@@ -52,7 +54,6 @@ from rig2sim.core.smoke import (
     ZERO_G_LOWEST_ORIGIN_M,
     SmokePhaseResult,
 )
-from rig2sim.core.thresholds import PENETRATION_BASE_M, PENETRATION_SPEED_FACTOR
 from rig2sim.sim.launch import simulation
 
 AGENT_CFG = "skrl_dance_amp_cfg.yaml"
@@ -115,7 +116,7 @@ def _articulation(args: argparse.Namespace, spec: PhysicsProxySpec | None) -> tu
     if spec is not None:
         cfg, name = proxy_articulation_cfg(args.usd.resolve(), spec), "PhysicsProxy"
     elif args.stock == "body":
-        cfg, name = STOCK_BODY_CFG, "stock body: knee and elbow drives authored, published gains"
+        cfg, name = STOCK_BODY_CFG, "stock body: knee and elbow drives, published gains, gears"
     else:
         cfg, name = HUMANOID_28_CFG, "stock humanoid"
     spawn = replace(cfg.spawn, activate_contact_sensors=True)
@@ -151,6 +152,8 @@ def run_phase(
     from isaaclab_physx.physics import PhysxManager
     from isaaclab_physx.sim.schemas import PhysxArticulationCfg
     from isaaclab_physx.sim.spawners.materials import PhysxRigidBodyMaterialCfg
+
+    from rig2sim.sim.amp_env import rotation_vector_triplets
 
     zero_g = args.phase == "ZeroGHold"
     robot_cfg, robot_name = _articulation(args, spec)
@@ -273,12 +276,7 @@ def run_phase(
     limits = robot.data.joint_pos_limits.torch
     low, high = limits[..., 0], limits[..., 1]
     act = _initial_policy(args.seed, robot, device) if args.phase == "RandomAction" else None
-    names = list(robot.data.joint_names)
-    triplets = [
-        [names.index(f"{name[:-2]}_{axis}") for axis in "xyz"]
-        for name in names
-        if name.endswith("_x") and {f"{name[:-2]}_y", f"{name[:-2]}_z"} <= set(names)
-    ]
+    triplets = rotation_vector_triplets(robot.data.joint_names)
     unwrapped = rest.clone().double()
     flips = 0
 
@@ -298,9 +296,14 @@ def run_phase(
 
     targets = rest.clone()
     non_finite = False
-    max_speed = max_drift = deepest = 0.0
-    worst = (-math.inf, 0.0, 0.0)
-    """The contact furthest over the Penetration rule: its excess, depth and approach speed."""
+    max_speed = max_drift = deepest = largest_share = 0.0
+    thickness_by_link = _thickness_by_link()
+    thickness = torch.tensor(
+        [thickness_by_link[name] for name in links] * count + [math.inf],
+        device=device,
+        dtype=torch.float64,
+    )
+    """By flat body index, the ground last, with no thickness."""
     overshoot_by_dof = torch.zeros(limits.shape[1], device=device, dtype=torch.float64)
     speed_by_link = torch.zeros(len(links), device=device, dtype=torch.float64)
     contacts = busiest = 0
@@ -311,6 +314,7 @@ def run_phase(
     """Flat body velocities after each of the last two steps, the ground still in the last row."""
     scatter: list[torch.Tensor] = []
     deepest_contact: tuple[str, str, float, int] | None = None
+    thickness_contact: tuple[str, str, float, int] | None = None
 
     def name_of(flat: int) -> str:
         return "ground" if flat == ground else links[flat % len(links)]
@@ -361,7 +365,7 @@ def run_phase(
             usable = min(reported, capacity)
             depth = finite(-as_torch(separations)[:usable].flatten()).clamp(min=0)
             step_deepest = float(depth.max())
-            if step_deepest > PENETRATION_BASE_M or args.scatter is not None:
+            if step_deepest > 0:
                 body = torch.repeat_interleave(sensor_body, counts_t)[:usable]
                 other = bodies_of(as_torch(others).cpu().numpy()[:usable].astype(np.uint64))
                 normal = as_torch(normals)[:usable].double()
@@ -376,12 +380,16 @@ def run_phase(
                         float(approach[at]),
                         step,
                     )
-                excess = depth - (
-                    PENETRATION_BASE_M + PENETRATION_SPEED_FACTOR * approach * SMOKE_DT_S
-                )
-                index = int(excess.argmax())
-                if float(excess[index]) > worst[0]:
-                    worst = (float(excess[index]), float(depth[index]), float(approach[index]))
+                share = depth.double() / torch.minimum(thickness[body], thickness[other])
+                at = int(share.argmax())
+                if float(share[at]) > largest_share:
+                    largest_share = float(share[at])
+                    thickness_contact = (
+                        name_of(int(body[at])),
+                        name_of(int(other[at])),
+                        float(depth[at]),
+                        step,
+                    )
                 deep = depth > SCATTER_FLOOR_M
                 if args.scatter is not None and bool(deep.any()):
                     scatter.append(
@@ -412,12 +420,11 @@ def run_phase(
             zip(robot.data.joint_names, overshoot_by_dof.tolist(), strict=True)
         ),
         link_speed_by_link_m_s=dict(zip(links, speed_by_link.tolist(), strict=True)),
-        smallest_collider_radius_m=_smallest_collider_radius(),
+        thickness_by_link_m=thickness_by_link,
         max_penetration_m=deepest,
         deepest_contact=deepest_contact,
-        penetration_excess_m=None if worst[0] == -math.inf else worst[0],
-        worst_contact_depth_m=worst[1],
-        worst_contact_approach_m_s=worst[2],
+        max_thickness_share=largest_share,
+        thickness_contact=thickness_contact,
         settled_link_speed_m_s=float(settled.max()),
         contacts=contacts,
         max_contacts_per_step=busiest,
@@ -438,7 +445,7 @@ def _initial_policy(seed: int, robot: object, device: object) -> Callable[[], ob
     from skrl.resources.preprocessors.torch import RunningStandardScaler
     from skrl.utils.model_instantiators.torch import gaussian_model
 
-    from rig2sim.sim.amp_env import compute_obs, pd_targets
+    from rig2sim.sim.amp_env import compute_obs, pd_targets, rotation_vector_triplets
 
     data = robot.data  # pyright: ignore[reportAttributeAccessIssue]
     observation = gym.spaces.Box(-np.inf, np.inf, (81,))
@@ -454,6 +461,7 @@ def _initial_policy(seed: int, robot: object, device: object) -> Callable[[], ob
     reference = names.index(REFERENCE_BODY)
     keys = [names.index(name) for name in KEY_BODIES]
     limits = data.joint_pos_limits.torch
+    triplets = torch.tensor(rotation_vector_triplets(data.joint_names), device=device)
 
     def targets() -> torch.Tensor:
         observed = compute_obs(
@@ -467,29 +475,33 @@ def _initial_policy(seed: int, robot: object, device: object) -> Callable[[], ob
         )
         with torch.no_grad():
             actions = policy.act({"observations": scaler(observed)}, role="policy")[0]
-        return pd_targets(actions, limits[..., 0], limits[..., 1])
+        return pd_targets(actions, limits[..., 0], limits[..., 1], triplets)
 
     return targets
 
 
-def _smallest_collider_radius() -> float:
-    """Over env 0's Colliders on the stage: a sphere's or capsule's radius, a box's half extent."""
+def _thickness_by_link() -> dict[str, float]:
+    """Each Link of env 0's robot on the stage: its thinnest Collider's full thickness, a sphere's
+    or capsule's diameter, a box's smallest edge."""
     import isaaclab.sim as sim_utils
     from pxr import Usd, UsdGeom
 
     from rig2sim.core.proxy_spec import Box
     from rig2sim.sim.describe import SHAPES, stage_collider
 
-    root = sim_utils.get_current_stage().GetPrimAtPath("/World/envs/env_0/Robot")
+    root_path = "/World/envs/env_0/Robot"
+    root = sim_utils.get_current_stage().GetPrimAtPath(root_path)
     cache = UsdGeom.XformCache(Usd.TimeCode.Default())
-    sizes: list[float] = []
+    thickness: dict[str, float] = {}
     for prim in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
         if prim.HasAPI("PhysicsCollisionAPI") and prim.GetTypeName() in SHAPES:
             collider = stage_collider(prim, cache.GetLocalToWorldTransform(prim))
-            sizes.append(
+            size = 2 * (
                 min(collider.half_extents) if isinstance(collider, Box) else collider.radius
             )
-    return min(sizes)
+            link = str(prim.GetPath()).removeprefix(f"{root_path}/").split("/")[0]
+            thickness[link] = min(size, thickness.get(link, math.inf))
+    return thickness
 
 
 if __name__ == "__main__":
