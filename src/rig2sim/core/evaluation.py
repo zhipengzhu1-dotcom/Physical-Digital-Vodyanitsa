@@ -11,7 +11,7 @@ from typing import Final, Literal, Self
 from pydantic import NonNegativeInt, PositiveFloat, PositiveInt, model_validator
 
 from rig2sim.core.stack import Frozen
-from rig2sim.core.thresholds import MIN_UPRIGHT_UNDER_PUSHES
+from rig2sim.core.thresholds import MIN_UPRIGHT_UNDER_PUSHES, UPRIGHT_MAX_TILT_RAD
 
 EVALUATION_ENVS: Final = 256
 EVALUATION_SECONDS: Final = 10.0
@@ -37,8 +37,9 @@ INITIAL_STATE_RULE: Final = (
 )
 UPRIGHT_RULE: Final = (
     "An env counts as upright when the task's reference body stays at or above the task's "
-    "termination height at every control step. Early termination and the episode time limit "
-    "are off, so no env resets during the measurement."
+    f"termination height, its up axis within {math.degrees(UPRIGHT_MAX_TILT_RAD):g} deg of the "
+    "world's, at every control step. Early termination and the episode time limit are off, so "
+    "no env resets during the measurement."
 )
 TORQUE_RULE: Final = (
     "Per joint, over every env at every control step while it is upright: the largest absolute "

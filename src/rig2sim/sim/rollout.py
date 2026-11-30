@@ -84,6 +84,7 @@ def main() -> None:
 
     import rig2sim.sim.tasks  # noqa: F401  (registers this repo's tasks)
     from rig2sim.sim.pushes import push
+    from rig2sim.sim.upright import stands
 
     def motion_loader(quaternions: torch.Tensor) -> np.ndarray:
         """Envs x Links x 4, scalar first as the MotionLoader stores them."""
@@ -159,7 +160,8 @@ def main() -> None:
                 reset |= (terminated | truncated).view(-1)
                 data = robot.data
                 height = data.body_pos_w.torch[:, task.ref_body_index, 2]
-                upright &= height >= env_cfg.termination_height
+                rotation = data.body_quat_w.torch[:, task.ref_body_index]
+                upright &= stands(height, rotation, env_cfg.termination_height)
                 upright_steps += upright
                 frames["dof_positions"].append(data.joint_pos.torch.cpu().numpy())
                 frames["dof_velocities"].append(data.joint_vel.torch.cpu().numpy())

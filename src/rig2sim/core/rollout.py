@@ -18,6 +18,7 @@ from pydantic import NonNegativeFloat, NonNegativeInt, PositiveInt, model_valida
 from rig2sim.core import geometry as g
 from rig2sim.core.motion import Clip
 from rig2sim.core.stack import Frozen
+from rig2sim.core.thresholds import UPRIGHT_MAX_TILT_RAD
 
 ROLLOUT_SECONDS: Final = 10.0
 REFERENCE_BODY: Final = "torso"
@@ -41,9 +42,10 @@ INITIAL_STATE_RULE: Final = (
     "ground: the 0.15 m the task lifts the body by at a reset in training is left out."
 )
 ENV_CHOICE_RULE: Final = (
-    "Of the candidate envs whose reference body stays at or above the task's termination height "
-    "at every control step, the one whose pushes added the most horizontal speed in total; ties "
-    "go to the lowest index, so without pushes it is the first upright env."
+    "Of the candidate envs whose reference body stays at or above the task's termination height, "
+    f"its up axis within {math.degrees(UPRIGHT_MAX_TILT_RAD):g} deg of the world's, at every "
+    "control step, the one whose pushes added the most horizontal speed in total; ties go to the "
+    "lowest index, so without pushes it is the first upright env."
 )
 
 

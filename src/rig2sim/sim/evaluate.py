@@ -58,6 +58,7 @@ def main() -> None:
 
     import rig2sim.sim.tasks  # noqa: F401  (registers this repo's tasks)
     from rig2sim.sim.pushes import push
+    from rig2sim.sim.upright import stands
 
     env_cfg, agent_cfg = resolve_task_config(
         args.task,
@@ -133,7 +134,8 @@ def main() -> None:
                 states = env.state()
                 reset |= (terminated | truncated).view(-1)
                 height = robot.data.body_pos_w.torch[:, task.ref_body_index, 2]
-                upright &= height >= env_cfg.termination_height
+                rotation = robot.data.body_quat_w.torch[:, task.ref_body_index]
+                upright &= stands(height, rotation, env_cfg.termination_height)
                 fell_at[(fell_at < 0) & ~upright] = step
                 torque = robot.actuators.applied_effort.torch[upright].abs()
                 if len(torque):

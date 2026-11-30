@@ -137,6 +137,15 @@ overlap by a hair: the tracking Policy's Rollout put the two feet 0.017 mm (0.00
 thickness) into each other at frame 141, and the check failed it with no tolerance at all. The
 ReferenceMotion, built kinematically, keeps no tolerance."""
 
+UPRIGHT_MAX_TILT_RAD: Final = math.radians(60)
+"""M4 and M5: how far the reference body's up axis may tip from the world's while an env counts as
+upright, besides keeping it at or above the task's termination height. A torso upside down keeps
+its origin at 0.50 to 0.55 m, above the 0.5 m termination height, so height alone took a body
+lying on its head for upright: of run 5's envs upright by height, 5, 31, 30 and 81 tipped past
+90 deg over the dance and the ending, without and with pushes (build/checks/closing/tilt/). The
+others tipped no further than 48.5 deg, but for 3 of 1012 between 60 and 90, and the
+ReferenceMotion's torso tips at most 33.7 deg. 60 deg lies in that gap."""
+
 FK_MAX_POSITION_ERROR_M: Final = 1e-4
 FK_MAX_ANGLE_ERROR_RAD: Final = math.radians(0.01)
 """M3: how far core forward kinematics may place a Link from where PhysX does, on random poses.
