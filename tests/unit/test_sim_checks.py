@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from proxy_rigs import body
 
@@ -341,3 +342,25 @@ def test_proportions_of_the_synthetic_proxy() -> None:
             gear / (stock_humanoid.total_mass_kg * gravity * stock_humanoid.leg_length_m),
             rel=1e-3,
         )
+
+
+def test_an_effort_limit_rounded_to_float32_arrives_unchanged() -> None:
+    """PhysX holds effort limits in float32; the round trip compares them within its tolerance,
+    as every other number. An exact comparison failed all 28 DOFs once the spec had limits."""
+    proxy = spec()
+    loaded = described(proxy)
+    rounded = loaded.model_copy(
+        update={
+            "dofs": tuple(
+                dof.model_copy(update={"effort_limit": float(np.float32(dof.effort_limit))})
+                for dof in loaded.dofs
+            )
+        }
+    )
+    assert round_trip_differences(proxy, rounded) == []
+    unlimited = loaded.model_copy(
+        update={
+            "dofs": (loaded.dofs[0].model_copy(update={"effort_limit": None}), *loaded.dofs[1:])
+        }
+    )
+    assert any("effort limit" in line for line in round_trip_differences(proxy, unlimited))

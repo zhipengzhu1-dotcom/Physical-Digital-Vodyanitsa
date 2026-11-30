@@ -176,9 +176,12 @@ def round_trip_differences(spec: PhysicsProxySpec, loaded: ArticulationDescripti
             compare(f"{dof.name} damping", dof.damping, got.damping)
             compare(f"{dof.name} armature", dof.armature, got.armature)
             compare(f"{dof.name} rest", dof.rest, got.rest)
-            if dof.effort_limit != got.effort_limit:
-                differences.append(
-                    f"{dof.name} effort limit: spec {dof.effort_limit}, "
-                    f"Isaac Lab {got.effort_limit}"
-                )
+            if dof.effort_limit is None or got.effort_limit is None:
+                if dof.effort_limit != got.effort_limit:
+                    differences.append(
+                        f"{dof.name} effort limit: spec {dof.effort_limit}, "
+                        f"Isaac Lab {got.effort_limit}"
+                    )
+            else:
+                compare(f"{dof.name} effort limit", dof.effort_limit, got.effort_limit)
     return differences
