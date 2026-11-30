@@ -149,10 +149,14 @@ def agreement(actual: Frame, reference: Frame) -> Agreement:
 
 def blown_up(link_velocities: torch.Tensor, *states: torch.Tensor) -> torch.Tensor:
     """Per env: a Blowup. `link_velocities` is envs x Links x 3; each of `states` has one row per
-    env. About one env in 30 million env-steps blows up in training (measured, cause not found:
-    build/checks/d1-tracking/blowup-probe-2.log), and one that flew off made the observation
-    normaliser useless for the rest of a run. The task ends such an env at once, so its state
-    never reaches an observation."""
+    env. The task ends such an env at once, so its state never reaches an observation: one env
+    that flew off made the observation normaliser useless for the rest of a full run.
+
+    Measured, cause not found: the two full runs that finished counted 241 and 169, about one in
+    1.4 to 1.9 million env-steps, more as training went on. A probe with an early Policy caught
+    two, on the first step after a reset, with a leg flung at 53 and 73 m/s
+    (build/checks/d1-tracking/blowup-probe-2.log). The M4 task, which resets 0.15 m above the
+    ground, shows no trace of one in its normaliser."""
     finite = torch.isfinite(link_velocities).all(dim=(-1, -2))
     for state in states:
         finite &= torch.isfinite(state).flatten(start_dim=1).all(dim=-1)

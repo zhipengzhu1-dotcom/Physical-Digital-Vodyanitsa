@@ -53,7 +53,7 @@ def commit() -> str:
         ).stdout.strip()
 
     return git("rev-parse", "--short", "HEAD") + (
-        "+changes" if git("status", "--porcelain") else ""
+        "+changes" if git("status", "--porcelain", "--untracked-files=no") else ""
     )
 
 
