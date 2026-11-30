@@ -253,3 +253,4 @@ def test_a_foot_on_an_edge_of_its_collider_is_judged_by_its_carried_vertices() -
         f"the right foot's lowest vertex is at {(right + 0.012) * 1000:+.1f} mm at frame 0, its "
         f"carried vertices' at {right * 1000:+.1f} mm, on an edge or corner"
     )
+    assert lifted.failures[-1] == "no flat contact frame"

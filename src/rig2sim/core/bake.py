@@ -692,7 +692,7 @@ def feet_near_ground(
         f"corner, the carried vertices' lowest at most {worst_tilted[0] * 1000:+.1f} mm "
         f"({worst_tilted[1] or 'none'}, frame {worst_tilted[2]}); limit "
         f"{GROUND_TOLERANCE_M * 1000:g} mm",
-        failures=tuple(shown) or (() if flat else ("no flat contact frame",)),
+        failures=(*shown, *(() if flat else ("no flat contact frame",))),
     )
 
 
