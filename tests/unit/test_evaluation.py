@@ -11,6 +11,7 @@ from rig2sim.core.evaluation import (
     INITIAL_STATE_RULE,
     UPRIGHT_RULE,
     Evaluation,
+    judge_evaluation,
 )
 
 
@@ -53,3 +54,19 @@ def test_pushes_in_a_measurement_without_pushes_are_refused() -> None:
     with pytest.raises(ValidationError, match="without pushes"):
         evaluation(pushes=False)
     assert evaluation(pushes=False, pushes_applied=0).upright_envs == 215
+
+
+def test_m4_passes_at_80_percent_upright_under_pushes() -> None:
+    assert judge_evaluation(evaluation(upright_envs=205)) == []
+    assert judge_evaluation(evaluation(upright_envs=256)) == []
+
+
+def test_m4_fails_under_80_percent_upright_under_pushes() -> None:
+    assert judge_evaluation(evaluation(upright_envs=204)) == [
+        "204 of 256 envs upright under pushes, 79.7%, is under 80%"
+    ]
+
+
+def test_m4_judges_only_the_measurement_with_pushes() -> None:
+    with pytest.raises(ValueError, match="with pushes"):
+        judge_evaluation(evaluation(pushes=False, pushes_applied=0))

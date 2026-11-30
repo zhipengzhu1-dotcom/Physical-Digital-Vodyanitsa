@@ -28,6 +28,10 @@ QUIET_MAX_VRAM_IN_USE_MIB: Final = 8 * 1024
 """Whole-device memory other programs may hold before launch for the machine to count as quiet.
 The runs behind the first baseline started with 5,469 to 5,762 MiB in use."""
 
+MIN_UPRIGHT_UNDER_PUSHES: Final = 0.8
+"""CONTRACT.md M4 Done-when: share of the evaluation envs a Policy keeps upright for 10 s under
+pushes (core/evaluation.py)."""
+
 EXPORT_ACTION_TOLERANCE: Final = 1e-4
 """Largest absolute action difference allowed between an ExportedPolicy and its Policy."""
 

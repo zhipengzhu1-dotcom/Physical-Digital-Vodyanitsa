@@ -7,6 +7,7 @@ from typing import Final, Self
 from pydantic import NonNegativeInt, PositiveFloat, PositiveInt, model_validator
 
 from rig2sim.core.stack import Frozen
+from rig2sim.core.thresholds import MIN_UPRIGHT_UNDER_PUSHES
 
 EVALUATION_ENVS: Final = 256
 EVALUATION_SECONDS: Final = 10.0
@@ -79,3 +80,16 @@ class Evaluation(Frozen):
     @property
     def upright_fraction(self) -> float:
         return self.upright_envs / self.envs
+
+
+def judge_evaluation(pushed: Evaluation) -> list[str]:
+    """CONTRACT.md M4 Done-when: a Policy keeps MIN_UPRIGHT_UNDER_PUSHES of the envs upright for
+    the whole measurement under pushes."""
+    if not pushed.pushes:
+        raise ValueError("M4 judges the measurement with pushes")
+    if pushed.upright_fraction >= MIN_UPRIGHT_UNDER_PUSHES:
+        return []
+    return [
+        f"{pushed.upright_envs} of {pushed.envs} envs upright under pushes, "
+        f"{pushed.upright_fraction:.1%}, is under {MIN_UPRIGHT_UNDER_PUSHES:.0%}"
+    ]

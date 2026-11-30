@@ -32,7 +32,7 @@ Run the cheapest tier that covers the change. Run every tier before calling a mi
 | `uv run verify train` | fixed-seed short training run, peak VRAM and speed recorded against the baseline | yes | about 10 min |
 | `uv run verify all` | everything above, then `Rollout`, `Bake`, the 10 s render and the report | yes | long |
 
-`uv run verify evaluate --task <task> --checkpoint <agent.pt>` measures the share of 256 envs a `Policy` keeps upright for 10 s, without and with pushes, with per-joint torque and time at a limit (M4, `core/evaluation.py`). On the `PhysicsProxy` it also records a 10 s `Rollout`, measures how much of the `ReferenceMotion` it covers (`core/rollout.py`) and renders it beside the `ReferenceMotion`'s replay.
+`uv run verify evaluate --task <task> --checkpoint <agent.pt>` measures the share of 256 envs a `Policy` keeps upright for 10 s, without and with pushes, with per-joint torque and time at a limit (M4, `core/evaluation.py`). On the `PhysicsProxy` it also records a 10 s `Rollout`, measures how much of the `ReferenceMotion` it covers (`core/rollout.py`) and renders it beside the `ReferenceMotion`'s replay. It fails when under 80% stay upright with pushes, M4's bar.
 
 `uv run verify sim --baseline REASON` runs seeds 1 to 5 and, when every seed passes everything but the regression gate, appends a `SmokeTest` regression baseline for the `PhysicsProxySpec` hash and the `SmokeTest` code hash to `perf/smoke-baseline.jsonl` (`core/smoke_gate.py`).
 

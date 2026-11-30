@@ -7,7 +7,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rig2sim.core.evaluation import Evaluation
+from rig2sim.core.evaluation import Evaluation, judge_evaluation
 from rig2sim.core.proxy_spec import PhysicsProxySpec
 from rig2sim.core.rollout import COVERAGE_DISTANCE_M, REPORTED_DISTANCES_M, Coverage, coverage
 from rig2sim.verify.host import check_stack_pin
@@ -86,7 +86,11 @@ def run_evaluate(*, task: str, checkpoint: Path) -> int:
     if proxy is not None and not _rollout(spec, proxy, checkpoint, out_dir, environment):
         return 1
     print(f"Results        {out_dir.relative_to(REPO_ROOT).as_posix()}")
-    return 0
+    failures = judge_evaluation(pushed)
+    for failure in failures:
+        print(f"FAIL: {failure}")
+    print("FAIL" if failures else "PASS")
+    return 1 if failures else 0
 
 
 def _policy_spec_hash(checkpoint: Path) -> str | None:
