@@ -18,12 +18,12 @@
 | `SmokeTest` | The check of a `PhysicsProxy` in three judged phases, `ZeroGHold`, `Drop` and `RandomAction`, and two that are measured and never judged, `LimpDrop` and `RandomActionFullRange`. | `core/smoke.py`, `sim/smoke.py` (the `SmokeTest` code hash covers these two), judged in `core/smoke_gate.py`, limits in `core/thresholds.py` | sanity check, zero-force test, 空跑 |
 | `Blowup` | Any non-finite state, or a `Link` speed above the configured limit. | `core/thresholds.py` | 爆物理, explosion, instability |
 | `Penetration` | Overlap between two `Collider`s, or a `Collider` and the ground. Measured on the `PhysicsProxy`. The `SmokeTest`'s `Drop` and `RandomAction` fail a pass-through, a contact deeper than the thinner `Collider`'s full thickness, and a `Penetration`, as a share of the thinner `Collider`'s thickness, over the limit of her regression baseline: the worst over at least five of her own seeds plus the larger of twice their spread and a floor. | `core/smoke.py`, `core/smoke_gate.py`, `core/thresholds.py` | 穿模, clipping |
-| `VisualClipping` | Mesh-through-mesh artefacts on the rendered `VisualRig`. `SmokeTest` does not check it. | render review notes in the report | 穿模, penetration |
+| `VisualClipping` | Mesh-through-mesh artefacts on the rendered `VisualRig`. `SmokeTest` does not check it. | the clips in `build/report/`, reviewed by eye | 穿模, penetration |
 | `Policy` | A trained checkpoint for one task and one `PhysicsProxySpec` hash. | `build/train/` | model, agent, network |
 | `ExportedPolicy` | The ONNX or TorchScript form of a `Policy`, with its observation and action spec. | `build/export/` | deployed model |
 | `Rollout` | Recorded `Link` poses over time from running a `Policy`. | `core/rollout.py: Rollout` | trajectory, playback, animation |
-| `Bake` | `Rollout` to keyframes on the `VisualRig`. That direction only. | `blender/bake.py` | retarget, apply |
-| `SecondaryMotion` | Hair, skirt, sleeve or tail motion computed at render time from the baked animation. Outside the `PhysicsProxy` unless CONTRACT.md promotes it. | `blender/secondary.py` | soft body, jiggle physics |
+| `Bake` | `Rollout` to keyframes on the `VisualRig`, from `Link` world orientations. That direction only. | `core/bake.py: plan_bake, bake_checks`, `blender/bake.py` | retarget, apply |
+| `SecondaryMotion` | Hair, skirt, sleeve or tail motion computed at render time from the baked animation. Outside the `PhysicsProxy` unless CONTRACT.md promotes it. Built from the `SourceAsset`'s own rigid bodies by MMD Tools. | `blender/bake.py`, judged in `core/secondary.py` | soft body, jiggle physics |
 | `StackPin` | Exact versions of Isaac Lab, Isaac Sim, Python, NVIDIA driver, Blender and MMD Tools, the Blender extension intake loads the PMX with. | `stack.toml`, checked by `verify fast` | "latest" |
 | `Invariant` | Something that holds in every state, with a test that fails when it does not. | `tests/invariants/` | 尽量保证, "should" |
 | `Hard Constraint` | A rule blocked by architecture, types, lint or tests. | `pyproject.toml` (ruff, pyright, import-linter), `tests/` | a rule that exists only in a prompt |

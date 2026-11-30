@@ -138,14 +138,6 @@ def _build_intake(blender: Path, blender_version: str, source: str, config: Inta
     series = ".".join(blender_version.split(".")[:2])
     if not _sync_blender_site(blender.parent / series / "python" / "bin" / "python.exe"):
         return False
-    environment = {
-        key: value for key, value in os.environ.items() if not key.upper().startswith("PYTHON")
-    }
-    environment |= {
-        "PYTHONPATH": os.pathsep.join([str(REPO_ROOT / "src"), str(BLENDER_SITE)]),
-        "PYTHONNOUSERSITE": "1",
-        "PYTHONUTF8": "1",
-    }
     return run_logged(
         [
             str(blender),
@@ -160,9 +152,22 @@ def _build_intake(blender: Path, blender_version: str, source: str, config: Inta
             *("--metres-per-mmd-unit", repr(config.metres_per_mmd_unit)),
         ],
         cwd=REPO_ROOT,
-        environment=environment,
+        environment=blender_environment(),
         log=INTAKE_DIR / "blender.log",
     )
+
+
+def blender_environment() -> dict[str, str]:
+    """For a script under src/rig2sim/blender: this repo's `rig2sim` and the `blender`
+    dependency group on Blender's Python path, and nothing from the caller's Python."""
+    environment = {
+        key: value for key, value in os.environ.items() if not key.upper().startswith("PYTHON")
+    }
+    return environment | {
+        "PYTHONPATH": os.pathsep.join([str(REPO_ROOT / "src"), str(BLENDER_SITE)]),
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONUTF8": "1",
+    }
 
 
 def _sync_blender_site(blender_python: Path) -> bool:

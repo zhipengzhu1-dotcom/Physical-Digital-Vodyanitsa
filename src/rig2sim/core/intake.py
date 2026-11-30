@@ -214,18 +214,29 @@ def _standing_height(mesh: MeshStatistics) -> Check:
     )
 
 
-def _feet_on_ground(mesh: MeshStatistics, classified: tuple[ClassifiedBone, ...]) -> Check:
-    """The lowest vertex that moves with each ankle, against the ground plane z = 0."""
-    measured: list[str] = []
-    failures: list[str] = []
-    for ankle in (CanonicalJoint.LEFT_ANKLE, CanonicalJoint.RIGHT_ANKLE):
-        soles = [
-            mesh.deformation[entry.bone].low[2]
+def foot_bones(
+    mesh: MeshStatistics, classified: tuple[ClassifiedBone, ...]
+) -> dict[CanonicalJoint, tuple[str, ...]]:
+    """By ankle: the bones whose vertices are that foot. Every bone that moves with the ankle and
+    moves a vertex, SecondaryMotion left out."""
+    return {
+        ankle: tuple(
+            entry.bone
             for entry in classified
             if entry.moves_with is ankle
             and entry.kind is not BoneKind.SECONDARY_MOTION
             and entry.bone in mesh.deformation
-        ]
+        )
+        for ankle in (CanonicalJoint.LEFT_ANKLE, CanonicalJoint.RIGHT_ANKLE)
+    }
+
+
+def _feet_on_ground(mesh: MeshStatistics, classified: tuple[ClassifiedBone, ...]) -> Check:
+    """The lowest vertex that moves with each ankle, against the ground plane z = 0."""
+    measured: list[str] = []
+    failures: list[str] = []
+    for ankle, bones in foot_bones(mesh, classified).items():
+        soles = [mesh.deformation[bone].low[2] for bone in bones]
         if not soles:
             failures.append(f"no vertex moves with {ankle.value}")
             continue

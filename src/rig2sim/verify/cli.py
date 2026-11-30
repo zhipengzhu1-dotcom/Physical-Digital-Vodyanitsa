@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from rig2sim.core.thresholds import SMOKE_BASELINE_SEEDS
+from rig2sim.verify.bake import run_bake
 from rig2sim.verify.evaluate import run_evaluate
 from rig2sim.verify.fast import run_fast
 from rig2sim.verify.sim import run_sim
@@ -27,6 +28,32 @@ def _print_utf8() -> None:
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     os.environ["PYTHONUTF8"] = "1"
+
+
+def run_all() -> int:
+    """Each tier in turn, stopping at the first that fails."""
+    tiers = (
+        ("fast", run_fast),
+        ("sim", lambda: run_sim(seed=0, baseline_reason=None)),
+        (
+            "train --task proxy",
+            lambda: run_train(
+                task="proxy",
+                num_envs=DEFAULT_NUM_ENVS,
+                rebaseline_reason=None,
+                clip=False,
+                full=False,
+            ),
+        ),
+        ("bake", run_bake),
+    )
+    for name, tier in tiers:
+        print(f"\n==== verify {name} ====", flush=True)
+        if tier() != 0:
+            print(f"verify all stops: verify {name} failed")
+            return 1
+    print("\nverify all: every tier passed")
+    return 0
 
 
 def main() -> None:
@@ -84,7 +111,18 @@ def main() -> None:
     evaluate.add_argument("--task", choices=sorted(TASKS), required=True)
     evaluate.add_argument("--checkpoint", type=Path, required=True)
 
+    tiers.add_parser(
+        "bake",
+        help="10 s Rollout with pushes from the final checkpoint, its Bake onto the VisualRig with "
+        "SecondaryMotion, the 300-frame render beside the ReferenceMotion's, and build/report/.",
+    )
+    tiers.add_parser("all", help="fast, sim, train --task proxy, then bake: M5's Done-when.")
+
     arguments = parser.parse_args()
+    if arguments.tier == "all":
+        sys.exit(run_all())
+    if arguments.tier == "bake":
+        sys.exit(run_bake())
     if arguments.tier == "fast":
         sys.exit(run_fast())
     if arguments.tier == "sim":

@@ -32,6 +32,7 @@ from rig2sim.core.proxy_spec import (
 from rig2sim.core.skeleton import Sha256
 from rig2sim.core.stack import Frozen
 from rig2sim.core.thresholds import (
+    CONTACT_SOLE_HEIGHT_M,
     GROUND_TOLERANCE_M,
     MOTION_DIRECTION_TOLERANCE_RAD,
     MOTION_FOOT_CONTACT_DIRECTION_TOLERANCE_RAD,
@@ -283,13 +284,13 @@ def motion_checks(
         _frame_rate(clip),
         _spec_hash(spec, file_spec_hash),
         _limits(clip, spec),
-        _feet(clip, spec),
+        soles_above_ground(clip, spec),
         _velocities(clip),
         _poses_follow_kinematics(clip, spec),
         _directions(clip, stock, adjustments),
         _steps(clip, stock),
         _root_steps(clip, stock, spec.articulation_root),
-        _no_penetration(clip, spec),
+        no_penetration(clip, spec),
     )
 
 
@@ -373,7 +374,7 @@ def _limits(clip: Clip, spec: PhysicsProxySpec) -> Check:
     )
 
 
-def _feet(clip: Clip, spec: PhysicsProxySpec) -> Check:
+def soles_above_ground(clip: Clip, spec: PhysicsProxySpec) -> Check:
     lowest = min(
         (min(sole_heights(spec, poses_of(clip, frame)).values()), frame)
         for frame in range(clip.frames)
@@ -384,6 +385,44 @@ def _feet(clip: Clip, spec: PhysicsProxySpec) -> Check:
         failures=()
         if lowest[0] >= -GROUND_TOLERANCE_M
         else (f"a sole is {-lowest[0] * 1000:.1f} mm below the ground at frame {lowest[1]}",),
+    )
+
+
+def only_feet_on_ground(clip: Clip, spec: PhysicsProxySpec) -> Check:
+    """Upright means only the feet reach the ground: every other Link's Collider stays more than
+    CONTACT_SOLE_HEIGHT_M above it, the height under which a foot counts as standing. A knee or a
+    hand put down fails, though the torso stays above the task's termination height."""
+    feet = {f"{side}_foot" for side in ("right", "left")}
+    lowest = (math.inf, "", 0)
+    failures: list[str] = []
+    for frame in range(clip.frames):
+        poses = poses_of(clip, frame)
+        for link in spec.links:
+            if link.name in feet:
+                continue
+            height = lowest_point(place(link.collider, poses[link.name]))
+            lowest = min(lowest, (height, link.name, frame))
+            if height <= CONTACT_SOLE_HEIGHT_M and len(failures) < 5:
+                failures.append(
+                    f"{link.name} is {height * 1000:+.1f} mm off the ground at frame {frame}"
+                )
+    return Check(
+        name="only the feet reach the ground",
+        measured=f"lowest other Collider {lowest[1]}, {lowest[0] * 1000:+.0f} mm at frame "
+        f"{lowest[2]}; limit above {CONTACT_SOLE_HEIGHT_M * 1000:.0f} mm",
+        failures=tuple(failures),
+    )
+
+
+def lowest_point(collider: Placed) -> float:
+    """The height of a placed Collider's lowest point."""
+    if isinstance(collider, Capsule):
+        return min(collider.start[2], collider.end[2]) - collider.radius
+    if isinstance(collider, Sphere):
+        return collider.center[2] - collider.radius
+    return min(
+        g.add(collider.center, g.rotate_by(collider.rotation, corner))[2]
+        for corner in _corners(collider.half_extents)
     )
 
 
@@ -566,7 +605,7 @@ def _steps(clip: Clip, stock: Clip) -> Check:
     )
 
 
-def _no_penetration(clip: Clip, spec: PhysicsProxySpec) -> Check:
+def no_penetration(clip: Clip, spec: PhysicsProxySpec) -> Check:
     pairs = [(a.name, b.name) for a, b in non_adjacent_pairs(spec)]
     worst = (math.inf, "", "", 0)
     failures: list[str] = []

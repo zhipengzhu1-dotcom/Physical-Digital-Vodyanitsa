@@ -323,19 +323,27 @@ def _anchors(
     skeleton: VisualSkeleton, bone_map: BoneMap, config: ProxyConfig
 ) -> dict[str, g.Vector]:
     """Where each joint sits in the rest pose: the head of the bone that moves its Link."""
-    anchors: dict[str, g.Vector] = {}
+    return {
+        link: turn(skeleton.bone(bone).head)
+        for link, bone in anchor_bones(bone_map, config).items()
+    }
+
+
+def anchor_bones(bone_map: BoneMap, config: ProxyConfig) -> dict[str, str]:
+    """By Link: the bone whose head is the Link's origin. The BoneMap's bone for a Link a
+    CanonicalJoint moves, the configured hand bone for a hand."""
+    bones: dict[str, str] = {}
     for plan in STOCK_LINKS:
         if plan.joint is None:
-            bone = (
+            bones[plan.link] = (
                 config.hand_bones.left if plan.link.startswith("left_") else config.hand_bones.right
             )
-        else:
-            mapped = bone_map.bone_of(plan.joint)
-            if mapped is None:
-                raise ValueError(f"no bone is mapped to {plan.joint.value}")
-            bone = mapped
-        anchors[plan.link] = turn(skeleton.bone(bone).head)
-    return anchors
+            continue
+        mapped = bone_map.bone_of(plan.joint)
+        if mapped is None:
+            raise ValueError(f"no bone is mapped to {plan.joint.value}")
+        bones[plan.link] = mapped
+    return bones
 
 
 def moves_locally(name: str, bones: dict[str, Bone], bone_map: BoneMap) -> bool:
