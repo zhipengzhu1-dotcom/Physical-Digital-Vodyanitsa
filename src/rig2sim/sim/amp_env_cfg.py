@@ -39,6 +39,10 @@ from rig2sim.sim.stock_body import STOCK_BODY_CFG
 
 STOCK_DANCE_CLIP = str(Path(motions.__file__).resolve().parent / "humanoid_dance.npz")
 """The stock dance clip. It names no PhysicsProxySpec and drives the stock humanoid only."""
+CONTACT_PATCHES = 2**21
+"""PhysX's contact patch buffer. The proxy task asks for about 20 patches per env (measured: at
+least 327680 at 16384 envs, 655360 at 32768), so PhysX's default of 163840 drops contacts above
+8192 envs. This covers about 100000."""
 
 
 @configclass
@@ -97,7 +101,9 @@ class AmpEnvCfg(DirectRLEnvCfg):
         dt=1 / 60,
         render_interval=decimation,
         physics=PhysxCfg(
-            gpu_found_lost_pairs_capacity=2**23, gpu_total_aggregate_pairs_capacity=2**23
+            gpu_found_lost_pairs_capacity=2**23,
+            gpu_total_aggregate_pairs_capacity=2**23,
+            gpu_max_rigid_patch_count=CONTACT_PATCHES,
         ),
     )
 
