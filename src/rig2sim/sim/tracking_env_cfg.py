@@ -29,9 +29,9 @@ class ProxyTrackingEnvCfg(ProxyDanceEnvCfg):
     in the state the reset left it in (TrackingEnv._apply_action). PhysX keeps a foot's friction
     anchors on the ground from one step to the next and checks them only along the contact normal,
     so a reset that moves a standing foot to another spot on the ground keeps its anchor where it
-    stood, and friction pulls it back there: the Blowups of the tracking task. The clearing step
-    costs the env its first physics step: the first control step of an episode runs 1/60 s of
-    physics, not 1/30 s."""
+    stood, and friction pulls it back there: the Blowups on the first step after a reset. The
+    clearing step costs the env its first physics step: the first control step of an episode runs
+    1/60 s of physics, not 1/30 s."""
 
     end_hold_s: float = 0.0
     """Past the clip's end the ReferenceMotion holds its last frame. In training an episode times

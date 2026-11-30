@@ -133,9 +133,9 @@ ROLLOUT_PENETRATION_TOLERANCE: Final = SMOKE_BASELINE_PENETRATION_FLOOR
 """M5, a Rollout's Penetration (user, 2026-11-30): replayed from the Rollout's Link poses, two
 non-adjacent Colliders fail only when they overlap deeper than this share of the thinner one's full
 thickness, the configured Penetration tolerance of the SmokeTest. PhysX lets touching Colliders
-overlap by a hair: the tracking Policy's Rollout put the two feet 0.05 mm into each other at frame
-141, and the check failed it with no tolerance at all. The ReferenceMotion, built kinematically,
-keeps no tolerance."""
+overlap by a hair: the tracking Policy's Rollout put the two feet 0.017 mm (0.00029 of a
+thickness) into each other at frame 141, and the check failed it with no tolerance at all. The
+ReferenceMotion, built kinematically, keeps no tolerance."""
 
 FK_MAX_POSITION_ERROR_M: Final = 1e-4
 FK_MAX_ANGLE_ERROR_RAD: Final = math.radians(0.01)

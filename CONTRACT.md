@@ -88,6 +88,7 @@ The `VisualRig` is a skinned mesh. Isaac Lab simulates articulated rigid bodies.
 ### M5. Bake and render
 - 10 s `Rollout` with pushes on, then `Bake`, then `SecondaryMotion` (see D3), then 300 frames at 30 fps.
 - Checks: frame count, every `CanonicalJoint` baked, no per-frame rotation jump above the limit, feet within tolerance of the ground on contact frames, no `Penetration` logged during the `Rollout`.
+- Changed on 2026-11-30 by the user: a `Rollout`'s `Penetration` fails only past the configured tolerance, 0.05 of the thinner `Collider`'s thickness, the `SmokeTest`'s floor. The foot check judges every contact frame by the foot's vertices carried rigidly with its `Link`. `SecondaryMotion` judges each joint against its own limits from the `SourceAsset`, with a margin, in place of chain stretch.
 - `VisualClipping` is reviewed by eye and reported. Do not claim it is tested.
 - **Done-when**: `uv run verify all` exits 0 and writes `build/report/` with the asset report, training curves, the perf record and the clip.
 

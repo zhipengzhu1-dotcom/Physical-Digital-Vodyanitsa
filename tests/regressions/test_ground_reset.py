@@ -1,12 +1,14 @@
-"""The Blowups of the tracking task on PhysicsProxySpec 2adece6e1ac2. PhysX keeps a foot's friction
-anchors on the ground from one step to the next and checks them only along the contact normal, so
-a reset that moved a standing foot to another spot of the ground, tilted as it stood, kept its
-anchor where it stood, and friction pulled it back there: up to 12 kN on a foot that carried
-47-122 N after a reset into a fresh scene, and the foot flung at 21-61 m/s. The clearing step of
-TrackingEnv (sim/tracking_env.py) holds a reset env clear of the ground for one physics step, so
-PhysX drops those contacts. The 17 Blowups of 600 steps of 25600 envs under run 4's Policy
-(51225 resets) were replayed one by one from their dumps; 16 blew up again without the clearing
-step and none with it, and the same 600 steps with it had 0 Blowups in 51208 resets
+"""The tracking task's Blowups on the first step after a reset, on PhysicsProxySpec 2adece6e1ac2.
+PhysX keeps a foot's friction anchors on the ground from one step to the next and checks them only
+along the contact normal, so a reset that moved a standing foot to another spot of the ground,
+tilted as it stood, kept its anchor where it stood, and friction pulled it back there. Dump 4436's
+left foot took 12.0 kN of friction and 15.0 kN normal in that step, against 172 and 134 N of
+friction (799 and 530 N normal) in the two physics steps after the same reset into a fresh scene
+(build/checks/blowup-recorder/variants/4436-contacts-*); the feet flew at 21-61 m/s. The
+clearing step of TrackingEnv (sim/tracking_env.py) holds a reset env clear of the ground for one
+physics step, so PhysX drops those contacts. The 17 Blowups of 600 steps of 25600 envs under run
+4's Policy (51225 resets) were replayed one by one from their dumps; 16 blew up again without the
+clearing step and none with it, and the same 600 steps with it had 0 Blowups in 51208 resets
 (build/checks/blowup-recorder/, measured on the GPU on 2026-11-30).
 
 The dumps are derived data under build/ (C2), so this test builds its case instead, with
