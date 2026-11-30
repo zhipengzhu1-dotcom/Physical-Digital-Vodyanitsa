@@ -59,7 +59,8 @@ def main() -> None:
     train.add_argument(
         "--full",
         action="store_true",
-        help="Train for the agent config's own length, the stock task's, not the short run.",
+        help="Train for the stock task's full run, 80000 timesteps at 4096 envs, in env-steps: "
+        "more envs finish it sooner.",
     )
 
     sim = tiers.add_parser(

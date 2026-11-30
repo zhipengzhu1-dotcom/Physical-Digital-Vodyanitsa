@@ -39,14 +39,31 @@ CLIP_SECONDS = 10
 CLIP_CAMERA_EYE_M = (2.5, 2.5, 0.6)
 """Where the clip camera sits relative to the robot's root Link, which it follows and looks at."""
 DEFAULT_NUM_ENVS = 4096
+ROLLOUTS = 16
+"""Timesteps per training iteration in the stock dance task's skrl agent config."""
+FULL_RUN_ENV_STEPS = 80_000 * DEFAULT_NUM_ENVS
+"""The full run: the stock dance task's agent config trains 80000 timesteps, at 4096 envs. At
+another env count a full run keeps these env-steps, so more envs finish it sooner instead of
+training longer (user, 2026-11-30: use more VRAM to speed up)."""
+
+
+def full_run_iterations(num_envs: int) -> int:
+    iterations, remainder = divmod(FULL_RUN_ENV_STEPS, num_envs * ROLLOUTS)
+    if remainder or not iterations:
+        raise ValueError(
+            f"{FULL_RUN_ENV_STEPS:,} env-steps are not a whole number of iterations at "
+            f"{num_envs} envs"
+        )
+    return iterations
 
 
 def run_train(
     *, task: str, num_envs: int, rebaseline_reason: str | None, clip: bool, full: bool
 ) -> int:
-    """`full` trains for the agent config's own length, the stock task's, instead of the task's
-    short fixed run. Its PerfRecord compares only with other runs of that length."""
+    """`full` trains for the stock task's full run, FULL_RUN_ENV_STEPS, instead of the task's
+    short fixed run. Its PerfRecord compares only with other runs of the same length and envs."""
     spec = TASKS[task]
+    iterations = full_run_iterations(num_envs) if full else spec.iterations
     environment = sim_environment()
     if environment is None or not sync_sim_group():
         return 1
@@ -76,7 +93,7 @@ def run_train(
                 *("--task", spec.gym_id),
                 *("--algorithm", spec.algorithm),
                 *("--num_envs", str(num_envs)),
-                *(() if full else ("--max_iterations", str(spec.iterations))),
+                *("--max_iterations", str(iterations)),
                 *("--seed", str(spec.seed)),
             ],
             cwd=run_dir,
