@@ -1,6 +1,7 @@
 """What Isaac Lab loaded for an articulation, read back from the simulator and its stage, and
 how it compares with the PhysicsProxySpec it came from (D2)."""
 
+import hashlib
 import math
 
 from rig2sim.core import geometry as g
@@ -64,6 +65,13 @@ class ArticulationDescription(Frozen):
     links: tuple[DescribedLink, ...]
     dofs: tuple[DescribedDof, ...]
     colliders: tuple[DescribedCollider, ...]
+
+    def description_hash(self) -> str:
+        """sha256 of this description's JSON. The stock body has no PhysicsProxySpec, so its
+        SmokeTest records name it by this hash of what Isaac Lab loads for it, the stock spec
+        hash. Three describes of the stock body gave the same JSON (build/sim/20261130T054328Z,
+        054640Z, 054943Z)."""
+        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()
 
 
 def collider_bounds(collider: Collider) -> tuple[g.Vector, g.Vector]:

@@ -23,7 +23,7 @@ def run_fast() -> int:
         ("ruff format", _tool("ruff", "format", "--check", *LINTED)),
         ("pyright", _tool("pyright")),
         ("import-linter", _tool("lint-imports")),
-        ("pytest", _tool("pytest")),
+        ("pytest", _tool("pytest", "-m", "not sim")),
         ("StackPin", _stack_pin_holds),
         ("SourceAsset manifest", source_assets_match_manifest),
         ("intake", intake_holds),

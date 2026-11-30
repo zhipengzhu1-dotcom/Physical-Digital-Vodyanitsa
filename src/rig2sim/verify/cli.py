@@ -6,6 +6,7 @@ import os
 import sys
 from pathlib import Path
 
+from rig2sim.core.thresholds import SMOKE_BASELINE_SEEDS
 from rig2sim.verify.evaluate import run_evaluate
 from rig2sim.verify.fast import run_fast
 from rig2sim.verify.sim import run_sim
@@ -59,7 +60,16 @@ def main() -> None:
     sim = tiers.add_parser(
         "sim", help="SmokeTest of the PhysicsProxy, after its USD round-trip into Isaac Lab."
     )
-    sim.add_argument("--seed", type=int, default=0, help="Seeds the Drop phase's tilts.")
+    sim_seeds = sim.add_mutually_exclusive_group()
+    sim_seeds.add_argument("--seed", type=int, default=0, help="Seeds the Drop phase's tilts.")
+    sim_seeds.add_argument(
+        "--baseline",
+        metavar="REASON",
+        type=_reason,
+        help=f"Run seeds 1 to {SMOKE_BASELINE_SEEDS} and, if they pass everything but the "
+        "regression gate, append a SmokeTest regression baseline built from them. The reason is "
+        "kept with it.",
+    )
 
     evaluate = tiers.add_parser(
         "evaluate",
@@ -72,7 +82,7 @@ def main() -> None:
     if arguments.tier == "fast":
         sys.exit(run_fast())
     if arguments.tier == "sim":
-        sys.exit(run_sim(seed=arguments.seed))
+        sys.exit(run_sim(seed=arguments.seed, baseline_reason=arguments.baseline))
     if arguments.tier == "evaluate":
         sys.exit(run_evaluate(task=arguments.task, checkpoint=arguments.checkpoint))
     sys.exit(

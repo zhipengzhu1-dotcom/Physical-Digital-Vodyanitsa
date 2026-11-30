@@ -12,7 +12,13 @@ from typing import Any
 
 from rig2sim.core.stack import ObservedStack, StackPin, find_drift, load_stack_pin
 from rig2sim.verify.nvml import read_gpu
-from rig2sim.verify.repo import PERF_HISTORY, REPO_ROOT, STACK_TOML, STOCK_SMOKE
+from rig2sim.verify.repo import (
+    PERF_HISTORY,
+    REPO_ROOT,
+    SMOKE_BASELINE,
+    STACK_TOML,
+    STOCK_SMOKE,
+)
 
 
 def check_stack_pin(*, gpu_required: bool) -> tuple[StackPin, ObservedStack, list[str]]:
@@ -44,8 +50,8 @@ def observe_stack(pin: StackPin) -> ObservedStack:
 def git_commit() -> str | None:
     """The checked-out commit, with a "-dirty" suffix when tracked files differ from it.
 
-    The perf history and the stock SmokeTest results are left out: `verify train` and `verify sim`
-    append to them themselves.
+    The perf history, the stock SmokeTest results and the SmokeTest baselines are left out:
+    `verify train` and `verify sim` append to them themselves.
     """
     head = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True, check=False
@@ -57,6 +63,7 @@ def git_commit() -> str | None:
             *("git", "status", "--porcelain", "--untracked-files=no", "--", "."),
             f":(exclude){PERF_HISTORY.relative_to(REPO_ROOT).as_posix()}",
             f":(exclude){STOCK_SMOKE.relative_to(REPO_ROOT).as_posix()}",
+            f":(exclude){SMOKE_BASELINE.relative_to(REPO_ROOT).as_posix()}",
         ],
         cwd=REPO_ROOT,
         capture_output=True,

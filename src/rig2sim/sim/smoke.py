@@ -24,11 +24,15 @@ flip. PhysX reports a 3-DOF joint's positions as a rotation vector no longer tha
 joint turned to 185 deg reads as 175 deg the other way, and its coordinates jump. Each step takes
 the form of the rotation vector closest to the last step's (adding or taking away a full turn
 along its axis), so the coordinates move on continuously and a joint 5 deg past a 180 deg limit
-reads 5 deg past it. The steps where that changed the form are counted.
+reads 5 deg past it. Every joint-step spent in a form other than PhysX's is counted.
 
 RandomAction's actions come from the stock AMP agent's policy network as skrl builds it before any
 training, seeded with the phase's seed: its observations are the task's (sim/amp_env.py), scaled
-by an untrained RunningStandardScaler, and its actions go through the task's action mapping.
+by an untrained RunningStandardScaler, and its actions go through the task's action mapping
+(sim/action_mapping.py).
+
+Every result carries the SmokeTest code hash of this file and core/smoke.py as they run
+(core/smoke.py smoke_code_hash).
 """
 
 import argparse
@@ -40,6 +44,7 @@ from pathlib import Path
 
 from isaaclab.app import add_launcher_args
 
+import rig2sim.core.smoke
 from rig2sim.core.proxy_spec import PhysicsProxySpec
 from rig2sim.core.smoke import (
     DROP_LOWEST_ORIGIN_M,
@@ -53,6 +58,7 @@ from rig2sim.core.smoke import (
     TARGET_INTERVAL_STEPS,
     ZERO_G_LOWEST_ORIGIN_M,
     SmokePhaseResult,
+    smoke_code_hash,
 )
 from rig2sim.sim.launch import simulation
 
@@ -73,6 +79,7 @@ PHYSX_BUFFERS = {
 
 
 def main() -> None:
+    code_hash = smoke_code_hash(Path(rig2sim.core.smoke.__file__), Path(__file__))
     parser = argparse.ArgumentParser(description="Run one SmokeTest phase on an articulation.")
     robot = parser.add_mutually_exclusive_group(required=True)
     robot.add_argument("--usd", type=Path, help="A PhysicsProxy USD, with --spec.")
@@ -98,7 +105,7 @@ def main() -> None:
     from isaaclab_physx.physics import PhysxCfg
 
     with simulation(PhysxCfg(**PHYSX_BUFFERS), args) as physics:
-        result, scatter = run_phase(args, physics, spec)
+        result, scatter = run_phase(args, physics, spec, code_hash)
         args.out.write_text(result.model_dump_json(indent=1) + "\n", encoding="utf-8")
         if args.scatter is not None:
             args.scatter.write_text(json.dumps(scatter), encoding="utf-8")
@@ -149,7 +156,7 @@ def _set_offsets(robot: object, contact_offset: float) -> None:
 
 
 def run_phase(
-    args: argparse.Namespace, physics: object, spec: PhysicsProxySpec | None
+    args: argparse.Namespace, physics: object, spec: PhysicsProxySpec | None, code_hash: str
 ) -> tuple[SmokePhaseResult, list[list[float]]]:
     import isaaclab.sim as sim_utils
     import numpy as np
@@ -163,7 +170,7 @@ def run_phase(
     from isaaclab_physx.sim.schemas import PhysxArticulationCfg
     from isaaclab_physx.sim.spawners.materials import PhysxRigidBodyMaterialCfg
 
-    from rig2sim.sim.amp_env import rotation_vector_triplets
+    from rig2sim.sim.action_mapping import rotation_vector_triplets
 
     zero_g = args.phase == "ZeroGHold"
     robot_cfg, robot_name = _articulation(args, spec)
@@ -417,6 +424,7 @@ def run_phase(
         seed=args.seed,
         robot=robot_name,
         spec_hash=None if spec is None else spec.spec_hash(),
+        code_hash=code_hash,
         envs=count,
         steps=SMOKE_STEPS,
         dt_s=SMOKE_DT_S,
@@ -457,7 +465,8 @@ def _initial_policy(seed: int, robot: object, device: object) -> Callable[[], ob
     from skrl.resources.preprocessors.torch import RunningStandardScaler
     from skrl.utils.model_instantiators.torch import gaussian_model
 
-    from rig2sim.sim.amp_env import compute_obs, pd_targets, rotation_vector_triplets
+    from rig2sim.sim.action_mapping import pd_targets, rotation_vector_triplets
+    from rig2sim.sim.amp_env import compute_obs
 
     data = robot.data  # pyright: ignore[reportAttributeAccessIssue]
     observation = gym.spaces.Box(-np.inf, np.inf, (81,))

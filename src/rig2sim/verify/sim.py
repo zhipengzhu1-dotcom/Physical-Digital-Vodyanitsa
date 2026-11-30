@@ -1,45 +1,64 @@
-"""`verify sim`: the SmokeTest of the PhysicsProxy (INV-06), after its USD round-trip, and the
-comparison with the stock humanoid. GPU.
+"""`verify sim`: the SmokeTest of the PhysicsProxy (INV-06), after its USD round-trip, the sim
+regression tests, and the comparison with the stock humanoid. GPU.
 
 Each Isaac Lab step runs in its own process: writing the USD, describing what Isaac Lab loads
-for the PhysicsProxy and for the stock humanoid, and one process per SmokeTest phase, since the
-phases differ in gravity. Drop and RandomAction are judged against the stock body on the same test,
-seed and solver settings: a result kept in perf/stock-smoke.jsonl at this StackPin, or one measured
-now and kept there.
+for the PhysicsProxy and for the stock body, and one process per SmokeTest phase and seed, since
+the phases differ in gravity. core/smoke_gate.py judges the phases: absolute limits, then Drop and
+RandomAction against her regression baseline in perf/smoke-baseline.jsonl. The stock body's
+results on the same tests come from perf/stock-smoke.jsonl, or are measured now and kept there,
+and are shown beside hers, never judged.
+
+`--baseline REASON` runs seeds 1 to SMOKE_BASELINE_SEEDS and appends a baseline built from them
+when every seed passes everything but the regression gate. Every seed is then judged as usual.
 """
 
 import math
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Final
 
 from rig2sim.core.comparison import proportions, render_comparison
 from rig2sim.core.description import ArticulationDescription, round_trip_differences
 from rig2sim.core.kinematics_check import KinematicsResult, judge_kinematics
 from rig2sim.core.perf import RecordedStack
-from rig2sim.core.smoke import (
-    MEASURED_PHASES,
-    PHASES,
-    STOCK_RELATIVE_PHASES,
-    SmokePhaseResult,
+from rig2sim.core.smoke import MEASURED_PHASES, PHASES, SmokePhaseResult
+from rig2sim.core.smoke_gate import (
+    GATED_METRICS,
+    REGRESSION_PHASES,
+    GatedMetric,
+    PhaseBaseline,
+    SmokeBaseline,
     StockSmokeRecord,
-    append_stock_record,
+    absolute_failures,
+    append_record,
+    find_baseline,
     judge,
+    load_baselines,
     load_stock_records,
     same_test,
     stock_result,
 )
-from rig2sim.core.thresholds import STOCK_RELATIVE_MARGIN
+from rig2sim.core.thresholds import SMOKE_BASELINE_SEEDS, SMOKE_BASELINE_SPREAD_FACTOR
 from rig2sim.verify.host import check_stack_pin
 from rig2sim.verify.process import run_logged
 from rig2sim.verify.proxy import PROXY_DIR, SPEC_FILE, build_spec
-from rig2sim.verify.repo import BUILD_DIR, REPO_ROOT, STOCK_SMOKE
+from rig2sim.verify.repo import (
+    BUILD_DIR,
+    REPO_ROOT,
+    SMOKE_BASELINE,
+    STOCK_SMOKE,
+    environment_script,
+)
 from rig2sim.verify.simulator import sim_environment, sync_sim_group
 
 USD_FILE = PROXY_DIR / "proxy.usda"
+BASELINE_SEEDS: Final = tuple(range(1, SMOKE_BASELINE_SEEDS + 1))
+REGRESSION_TESTS: Final = "tests/regressions"
 
 
-def run_sim(*, seed: int) -> int:
+def run_sim(*, seed: int, baseline_reason: str | None) -> int:
+    seeds = (seed,) if baseline_reason is None else BASELINE_SEEDS
     environment = sim_environment()
     if environment is None or not sync_sim_group():
         return 1
@@ -73,6 +92,7 @@ def run_sim(*, seed: int) -> int:
         if not run("rig2sim.sim.describe", f"describe-{name}", *arguments, "--out", str(out)):
             return 1
         descriptions[name] = ArticulationDescription.model_validate_json(_read(out))
+    stock_spec_hash = descriptions["stock"].description_hash()
     differences = round_trip_differences(spec, descriptions["proxy"])
     kinematics_file = run_dir / "fk.json"
     if not run("rig2sim.sim.fk_check", "fk", *files, "--out", str(kinematics_file)):
@@ -80,53 +100,84 @@ def run_sim(*, seed: int) -> int:
     kinematics = KinematicsResult.model_validate_json(_read(kinematics_file))
     kinematics_failures = judge_kinematics(kinematics)
     results: list[SmokePhaseResult] = []
-    for phase in PHASES + MEASURED_PHASES:
-        out = run_dir / f"{phase}.json"
-        if not run(
-            "rig2sim.sim.smoke",
-            phase,
-            *files,
-            "--phase",
-            phase,
-            "--seed",
-            str(seed),
-            "--out",
-            str(out),
-        ):
-            return 1
-        results.append(SmokePhaseResult.model_validate_json(_read(out)))
+    for each in seeds:
+        for phase in PHASES + MEASURED_PHASES:
+            out = run_dir / f"{phase}-seed{each}.json"
+            arguments = ("--phase", phase, "--seed", str(each), "--out", str(out))
+            if not run("rig2sim.sim.smoke", f"{phase}-seed{each}", *files, *arguments):
+                return 1
+            results.append(SmokePhaseResult.model_validate_json(_read(out)))
+    gated = [result for result in results if result.phase in REGRESSION_PHASES]
 
-    stock: dict[str, SmokePhaseResult] = {}
-    for result in results:
-        if result.phase not in STOCK_RELATIVE_PHASES:
-            continue
-        found = stock_result(load_stock_records(STOCK_SMOKE), stack, result)
+    stock: dict[tuple[int, str], SmokePhaseResult] = {}
+    for result in gated:
+        found = stock_result(load_stock_records(STOCK_SMOKE), stack, stock_spec_hash, result)
         if found is None:
-            out = run_dir / f"stock-{result.phase}.json"
+            name = f"stock-{result.phase}-seed{result.seed}"
+            out = run_dir / f"{name}.json"
             if not run(
                 "rig2sim.sim.smoke",
-                f"stock-{result.phase}",
-                *("--stock", "body", "--phase", result.phase, "--seed", str(seed)),
+                name,
+                *("--stock", "body", "--phase", result.phase, "--seed", str(result.seed)),
                 *("--position-iterations", str(spec.solver_position_iterations)),
                 *("--contact-offset", str(spec.contact_offset_m)),
                 *("--out", str(out)),
             ):
                 return 1
             found = SmokePhaseResult.model_validate_json(_read(out))
-            if not same_test(found, result):
+            if not same_test(found, result) or found.code_hash != result.code_hash:
                 print(f"FAIL: the stock body's {result.phase} did not run the same test")
                 return 1
-            append_stock_record(STOCK_SMOKE, StockSmokeRecord(stack=stack, result=found))
-            print(f"measured the stock body's {result.phase}, seed {seed}; kept in {STOCK_SMOKE}")
-        stock[result.phase] = found
+            append_record(
+                STOCK_SMOKE,
+                StockSmokeRecord(stack=stack, stock_spec_hash=stock_spec_hash, result=found),
+            )
+            print(f"measured the stock body's {name}; kept in {STOCK_SMOKE}")
+        stock[(result.seed, result.phase)] = found
 
-    failures = {result.phase: judge(result, stock.get(result.phase)) for result in results}
+    baseline_lines: list[str] = []
+    if baseline_reason is not None:
+        blocking = [
+            *(["the USD round trip"] if differences else []),
+            *(["forward kinematics"] if kinematics_failures else []),
+            *(
+                f"{result.phase}, seed {result.seed}"
+                for result in results
+                if absolute_failures(result)
+            ),
+        ]
+        if blocking:
+            baseline_lines.append(f"- No baseline appended: {', '.join(blocking)} failed.")
+        else:
+            append_record(SMOKE_BASELINE, SmokeBaseline.of(gated, stack, baseline_reason))
+            baseline_lines.append(
+                f"- Appended a baseline from seeds {_seeds(seeds)} to "
+                f"{SMOKE_BASELINE.relative_to(REPO_ROOT).as_posix()}: {baseline_reason}"
+            )
+    baselines = load_baselines(SMOKE_BASELINE)
+    found_baselines = {
+        (result.seed, result.phase): find_baseline(baselines, stack, result) for result in gated
+    }
+    failures = {
+        (result.seed, result.phase): judge(result, found_baselines.get((result.seed, result.phase)))
+        for result in results
+    }
+    regressions_passed = run_logged(
+        [str(environment_script("pytest")), REGRESSION_TESTS],
+        cwd=REPO_ROOT,
+        environment=environment,
+        log=run_dir / "regressions.log",
+    )
+
     lines = [
-        f"# verify sim, seed {seed}",
+        f"# verify sim, {_title(seeds, baseline_reason)}",
         "",
         f"- PhysicsProxySpec `{spec.spec_hash()}`",
+        f"- SmokeTest code `{results[0].code_hash}`",
+        f"- Stock body, as Isaac Lab loads it, `{stock_spec_hash}`",
         f"- USD round trip into Isaac Lab: {len(differences)} differences"
         + "".join(f"\n  - {difference}" for difference in differences),
+        *baseline_lines,
         "",
         "## Forward kinematics against PhysX",
         "",
@@ -135,34 +186,63 @@ def run_sim(*, seed: int) -> int:
         f"{kinematics.max_position_error_m * 1000:.3f} mm and "
         f"{math.degrees(kinematics.max_angle_error_rad):.3f} deg of PhysX: "
         f"{'; '.join(kinematics_failures) or 'pass'}",
+    ]
+    for each in seeds:
+        lines += [
+            "",
+            f"## SmokeTest, seed {each}",
+            "",
+            "| Phase | Blowup | Link speed max | Joint drift max | Limit overshoot max (flips) | "
+            "Penetration max: deepest contact | Depth over the thinner Collider's thickness, max | "
+            "Settled Link speed | Result |",
+            "| :--- | :--- | ---: | ---: | ---: | :--- | :--- | ---: | :--- |",
+            *(
+                f"| {r.phase} | {'yes' if r.non_finite else 'none'} | "
+                f"{r.max_link_speed_m_s:.3g} m/s | {math.degrees(r.max_joint_drift_rad):.3g} deg | "
+                f"{math.degrees(r.max_limit_overshoot_rad):.3g} deg ({r.rotation_vector_flips}) | "
+                f"{r.max_penetration_m * 1000:.4g} mm: {_deepest(r)} | {_thickness(r)} | "
+                f"{r.settled_link_speed_m_s:.3g} m/s | "
+                f"{_verdict(r.phase, failures[(r.seed, r.phase)])} |"
+                for r in results
+                if r.seed == each
+            ),
+        ]
+    lines += [
         "",
-        "## SmokeTest",
+        "## Regression gate",
         "",
-        "| Phase | Blowup | Link speed max | Joint drift max | Limit overshoot max (flips) | "
-        "Penetration max: deepest contact | Depth over the thinner Collider's thickness, max | "
-        "Settled Link speed | Result |",
-        "| :--- | :--- | ---: | ---: | ---: | :--- | :--- | ---: | :--- |",
+        "Her value against her baseline (perf/smoke-baseline.jsonl): the limit is the worst over "
+        f"its seeds plus {SMOKE_BASELINE_SPREAD_FACTOR:g} times their spread. The stock body on "
+        "the same test is shown, never judged.",
+        "",
+        "| Seed | Phase | Metric | PhysicsProxy | Limit: worst + "
+        f"{SMOKE_BASELINE_SPREAD_FACTOR:g} times the spread | Stock body |",
+        "| ---: | :--- | :--- | ---: | :--- | ---: |",
         *(
-            f"| {r.phase} | {'yes' if r.non_finite else 'none'} | {r.max_link_speed_m_s:.3g} m/s | "
-            f"{math.degrees(r.max_joint_drift_rad):.3g} deg | "
-            f"{math.degrees(r.max_limit_overshoot_rad):.3g} deg ({r.rotation_vector_flips}) | "
-            f"{r.max_penetration_m * 1000:.4g} mm: {_deepest(r)} | {_thickness(r)} | "
-            f"{r.settled_link_speed_m_s:.3g} m/s | {_verdict(r.phase, failures[r.phase])} |"
-            for r in results
+            f"| {r.seed} | {r.phase} | {metric.name} | {metric.show(metric.of(r))} | "
+            f"{_limit(found_baselines[(r.seed, r.phase)], metric)} | "
+            f"{metric.show(metric.of(stock[(r.seed, r.phase)]))} |"
+            for r in gated
+            for metric in GATED_METRICS
         ),
         "",
-        "The stock body on the same tests (perf/stock-smoke.jsonl). The PhysicsProxy's "
-        f"Penetration and limit overshoot stay within {STOCK_RELATIVE_MARGIN:g} times its.",
+        "## The stock body on the same tests (perf/stock-smoke.jsonl), never judged",
         "",
-        "| Phase | Blowup | Link speed max | Limit overshoot max (flips) | "
+        "| Seed | Phase | Blowup | Link speed max | Limit overshoot max (flips) | "
         "Penetration max: deepest contact | Depth over the thinner Collider's thickness, max |",
-        "| :--- | :--- | ---: | ---: | :--- | :--- |",
+        "| ---: | :--- | :--- | ---: | ---: | :--- | :--- |",
         *(
-            f"| {r.phase} | {'yes' if r.non_finite else 'none'} | {r.max_link_speed_m_s:.3g} m/s | "
+            f"| {r.seed} | {r.phase} | {'yes' if r.non_finite else 'none'} | "
+            f"{r.max_link_speed_m_s:.3g} m/s | "
             f"{math.degrees(r.max_limit_overshoot_rad):.3g} deg ({r.rotation_vector_flips}) | "
             f"{r.max_penetration_m * 1000:.4g} mm: {_deepest(r)} | {_thickness(r)} |"
             for r in stock.values()
         ),
+        "",
+        "## Regression tests",
+        "",
+        f"- `pytest {REGRESSION_TESTS}`: {'pass' if regressions_passed else 'FAIL'}, log "
+        f"{(run_dir / 'regressions.log').relative_to(REPO_ROOT).as_posix()}",
         "",
         "## Against the stock humanoid, as Isaac Lab loads both, at the zero pose",
         "",
@@ -172,9 +252,34 @@ def run_sim(*, seed: int) -> int:
     report.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
     print(f"\nReport {report.relative_to(REPO_ROOT).as_posix()}")
-    passed = not differences and not kinematics_failures and not any(failures.values())
+    passed = (
+        not differences
+        and not kinematics_failures
+        and not any(failures.values())
+        and regressions_passed
+    )
     print("PASS" if passed else "FAIL")
     return 0 if passed else 1
+
+
+def _title(seeds: tuple[int, ...], baseline_reason: str | None) -> str:
+    if baseline_reason is None:
+        return f"seed {seeds[0]}"
+    return f"regression baseline from seeds {_seeds(seeds)}"
+
+
+def _seeds(seeds: tuple[int, ...]) -> str:
+    return ", ".join(str(seed) for seed in seeds)
+
+
+def _limit(baseline: PhaseBaseline | None, metric: GatedMetric) -> str:
+    if baseline is None:
+        return "no baseline"
+    worst, spread, limit = baseline.limit(metric)
+    return (
+        f"{metric.show(limit)}: {metric.show(worst)} + {SMOKE_BASELINE_SPREAD_FACTOR:g} times "
+        f"{metric.show(spread)} (seeds {_seeds(tuple(seed.seed for seed in baseline.seeds))})"
+    )
 
 
 def _thickness(result: SmokePhaseResult) -> str:

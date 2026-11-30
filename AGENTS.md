@@ -28,11 +28,13 @@ Run the cheapest tier that covers the change. Run every tier before calling a mi
 | Command | Covers | GPU | Budget |
 | :--- | :--- | :--- | :--- |
 | `uv run verify fast` | ruff, pyright, import-linter, unit + property + invariant tests, `StackPin` check, `SourceAsset` manifest, intake of the `VisualRig` built and validated, static `PhysicsProxySpec` validation (from M2), the `ReferenceMotion` retargeted and validated with its replay clip rendered (from M3) | no | under 60 s |
-| `uv run verify sim` | the `PhysicsProxy` USD round trip into Isaac Lab, forward kinematics in `core` against PhysX, `SmokeTest`, comparison with the stock humanoid | yes | minutes |
+| `uv run verify sim` | the `PhysicsProxy` USD round trip into Isaac Lab, forward kinematics in `core` against PhysX, `SmokeTest` against its regression baseline, `tests/regressions/`, comparison with the stock humanoid | yes | minutes |
 | `uv run verify train` | fixed-seed short training run, peak VRAM and speed recorded against the baseline | yes | about 10 min |
 | `uv run verify all` | everything above, then `Rollout`, `Bake`, the 10 s render and the report | yes | long |
 
 `uv run verify evaluate --task <task> --checkpoint <agent.pt>` measures the share of 256 envs a `Policy` keeps upright for 10 s, without and with pushes (M4, `core/evaluation.py`).
+
+`uv run verify sim --baseline REASON` runs seeds 1 to 5 and, when every seed passes everything but the regression gate, appends a `SmokeTest` regression baseline for the `PhysicsProxySpec` hash and the `SmokeTest` code hash to `perf/smoke-baseline.jsonl` (`core/smoke_gate.py`).
 
 Smallest change that works. No dead code, no undiscussed workarounds, no skipped or loosened checks to get to green.
 

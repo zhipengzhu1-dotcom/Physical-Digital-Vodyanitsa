@@ -582,7 +582,8 @@ def scaled_drives(spec: PhysicsProxySpec, config: ProxyConfig) -> PhysicsProxySp
     - Leg gains, hips, knees and ankles: published times this body's weight moment m g h over the
       stock's, h the centre-of-mass height, so stiffness over m g h, the stance authority, is the
       stock's (user, 2026-11-30: scaled by moved inertia it came out 31 to 41% below on every leg
-      DOF but ankle x, 19% below).
+      DOF but ankle x, 19% below). Ankle x keeps this rule too: one rule for every leg DOF (user,
+      2026-11-30, decision 3).
     - Every other DOF's gains: published times the inertia the DOF moves over the stock's, the
       Links it turns at the zero pose with armature included, so it keeps the stock's natural
       frequency and damping ratio.

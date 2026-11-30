@@ -145,6 +145,12 @@ source_modules = ["rig2sim.sim"]
 forbidden_modules = ["rig2sim.verify", "bpy"]
 
 [[tool.importlinter.contracts]]
+name = "the SmokeTest process never imports its judge, so editing the judge keeps the SmokeTest code hash"
+type = "forbidden"
+source_modules = ["rig2sim.sim", "rig2sim.core.smoke"]
+forbidden_modules = ["rig2sim.core.smoke_gate"]
+
+[[tool.importlinter.contracts]]
 name = "verify reaches Blender and Isaac Lab only through processes and files"
 type = "forbidden"
 source_modules = ["rig2sim.verify"]
@@ -166,3 +172,6 @@ forbidden_modules = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers --strict-config"
+markers = [
+    "sim: needs Isaac Sim and the GPU. `verify sim` runs these; `verify fast` and CI deselect them.",
+]

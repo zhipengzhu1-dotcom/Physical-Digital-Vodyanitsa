@@ -1,6 +1,9 @@
-"""What verify sim judges from Isaac Lab's output: the SmokeTest limits, the USD round trip of the
-PhysicsProxySpec, and the proportions it compares with the stock humanoid. Synthetic rig only."""
+"""What verify sim judges from Isaac Lab's output: the SmokeTest limits and regression gate, the
+USD round trip of the PhysicsProxySpec, and the proportions it compares with the stock humanoid.
+Synthetic rig only."""
 
+import hashlib
+import json
 import math
 from collections.abc import Callable
 from pathlib import Path
@@ -9,6 +12,7 @@ from typing import Any
 import numpy as np
 import pytest
 from proxy_rigs import body
+from pydantic import ValidationError
 
 from rig2sim.core.bone_map import CanonicalJoint, propose_bone_map
 from rig2sim.core.comparison import proportions
@@ -23,18 +27,25 @@ from rig2sim.core.description import (
 from rig2sim.core.perf import RecordedStack
 from rig2sim.core.proxy import build_proxy
 from rig2sim.core.proxy_spec import PhysicsProxySpec, placed
-from rig2sim.core.smoke import (
-    SmokePhaseResult,
+from rig2sim.core.smoke import SmokePhaseResult, smoke_code_hash
+from rig2sim.core.smoke_gate import (
+    GATED_METRICS,
+    BaselineSeed,
+    GatedMetric,
+    PhaseBaseline,
+    SmokeBaseline,
     StockSmokeRecord,
-    append_stock_record,
+    append_record,
+    find_baseline,
     judge,
+    load_baselines,
     load_stock_records,
+    settings_of,
     stock_result,
 )
 from rig2sim.core.stack import load_stack_pin
 from rig2sim.core.thresholds import (
     RANDOM_ACTION_MAX_LINK_SPEED_M_S,
-    STOCK_RELATIVE_MARGIN,
     ZERO_G_MAX_LINK_SPEED_M_S,
 )
 from rig2sim.verify.repo import CONFIG, STACK_TOML
@@ -184,12 +195,22 @@ def test_each_kind_of_change_on_the_way_in_is_found(change: Change, expected: st
     assert any(expected in difference for difference in differences), differences
 
 
+SPEC_HASH = "0" * 64
+CODE_HASH = "c" * 64
+STOCK_SPEC_HASH = "5" * 64
+PIN = RecordedStack.of(load_stack_pin(STACK_TOML))
+OTHER_PIN = PIN.model_copy(
+    update={"nvidia_driver": PIN.nvidia_driver.model_copy(update={"version": "1.0"})}
+)
+
+
 def result(**changes: Any) -> SmokePhaseResult:
     fields: dict[str, Any] = {
         "phase": "Drop",
         "seed": 1,
         "robot": "PhysicsProxy",
-        "spec_hash": "0" * 64,
+        "spec_hash": SPEC_HASH,
+        "code_hash": CODE_HASH,
         "envs": 64,
         "steps": 500,
         "dt_s": 1 / 60,
@@ -217,18 +238,61 @@ def result(**changes: Any) -> SmokePhaseResult:
 
 
 def stock(**changes: Any) -> SmokePhaseResult:
-    """The stock body on the same test, deeper and further past its limits than `result()`."""
-    return result(
-        **(
-            {
-                "robot": "stock body",
-                "spec_hash": None,
-                "max_penetration_m": 0.04,
-                "max_limit_overshoot_rad": math.radians(2),
-            }
-            | changes
+    """The stock body on the same test."""
+    return result(**({"robot": "stock body", "spec_hash": None} | changes))
+
+
+BASELINE_SEEDS = (1, 2, 3, 4, 5)
+BASELINE_PENETRATIONS_M = (32 / 1024, 40 / 1024, 36 / 1024, 34 / 1024, 35 / 1024)
+"""Binary fractions of a metre, so the sums below are exact: worst 40/1024, spread 8/1024, limit
+40/1024 + 2 * 8/1024 = 56/1024 m, 54.6875 mm."""
+BASELINE_OVERSHOOTS_RAD = (1 / 64, 2 / 64, 3 / 64, 1.5 / 64, 2.5 / 64)
+"""Worst 3/64, spread 2/64, limit 3/64 + 2 * 2/64 = 7/64 rad."""
+PENETRATION_LIMIT_M = 56 / 1024
+OVERSHOOT_LIMIT_RAD = 7 / 64
+
+
+def baseline_results(phase: str = "Drop", **changes: Any) -> list[SmokePhaseResult]:
+    return [
+        result(
+            **(
+                {
+                    "phase": phase,
+                    "seed": seed,
+                    "max_penetration_m": penetration,
+                    "max_limit_overshoot_rad": overshoot,
+                }
+                | changes
+            )
         )
+        for seed, penetration, overshoot in zip(
+            BASELINE_SEEDS, BASELINE_PENETRATIONS_M, BASELINE_OVERSHOOTS_RAD, strict=True
+        )
+    ]
+
+
+def smoke_baseline(reason: str = "her numbers at a12c55a", **changes: Any) -> SmokeBaseline:
+    return SmokeBaseline.of(
+        [*baseline_results("Drop", **changes), *baseline_results("RandomAction", **changes)],
+        PIN,
+        reason,
     )
+
+
+def phase_baseline(phase: str = "Drop") -> PhaseBaseline:
+    return PhaseBaseline(
+        settings=settings_of(result(phase=phase)),
+        seeds=tuple(
+            BaselineSeed(seed=seed, max_penetration_m=penetration, max_limit_overshoot_rad=over)
+            for seed, penetration, over in zip(
+                BASELINE_SEEDS, BASELINE_PENETRATIONS_M, BASELINE_OVERSHOOTS_RAD, strict=True
+            )
+        ),
+    )
+
+
+def metric(name: str) -> GatedMetric:
+    return next(each for each in GATED_METRICS if each.name == name)
 
 
 def test_a_phase_result_round_trips_through_its_json() -> None:
@@ -237,7 +301,7 @@ def test_a_phase_result_round_trips_through_its_json() -> None:
 
 
 def test_a_drop_within_every_limit_passes() -> None:
-    assert judge(result(), stock()) == []
+    assert judge(result(), phase_baseline()) == []
     assert result().env_steps_per_s == pytest.approx(64 * 500 / 2.5)
 
 
@@ -252,53 +316,161 @@ def test_a_drop_within_every_limit_passes() -> None:
         ),
         ({"settled_link_speed_m_s": 0.1}, "settled Link speed"),
         ({"max_contacts_per_step": 15360}, "15360 contacts in one step fill the buffer"),
-        ({"max_penetration_m": 0.0501}, "Penetration 50.1 mm is over 1.25 times the stock"),
-        (
-            {"max_limit_overshoot_rad": math.radians(2.51)},
-            "limit overshoot 2.51 deg is over 1.25 times the stock body's 2 deg",
-        ),
     ],
 )
-def test_a_drop_over_one_limit_fails_on_it(change: dict[str, Any], failure: str) -> None:
-    failures = judge(result(**change), stock())
+def test_a_drop_over_one_absolute_limit_fails_on_it(change: dict[str, Any], failure: str) -> None:
+    failures = judge(result(**change), phase_baseline())
     assert len(failures) == 1, failures
     assert failures[0].startswith(failure)
 
 
-def test_penetration_and_overshoot_may_reach_the_stock_margin() -> None:
-    at_the_margin = result(
-        max_penetration_m=STOCK_RELATIVE_MARGIN * 0.04,
-        max_limit_overshoot_rad=STOCK_RELATIVE_MARGIN * math.radians(2),
+def test_the_baseline_limit_is_the_worst_plus_twice_the_spread() -> None:
+    baseline = phase_baseline()
+    assert baseline.limit(metric("Penetration")) == (40 / 1024, 8 / 1024, PENETRATION_LIMIT_M)
+    assert baseline.limit(metric("limit overshoot")) == (3 / 64, 2 / 64, OVERSHOOT_LIMIT_RAD)
+
+
+@pytest.mark.parametrize("phase", ["Drop", "RandomAction"])
+def test_penetration_and_overshoot_may_reach_the_baseline_limit(phase: str) -> None:
+    at_the_limit = result(
+        phase=phase,
+        max_penetration_m=PENETRATION_LIMIT_M,
+        max_limit_overshoot_rad=OVERSHOOT_LIMIT_RAD,
     )
-    assert judge(at_the_margin, stock()) == []
+    assert judge(at_the_limit, phase_baseline(phase)) == []
 
 
-def test_a_collider_as_deep_as_its_full_thickness_has_not_passed_through() -> None:
-    assert judge(result(max_thickness_share=1.0), stock()) == []
+@pytest.mark.parametrize(
+    ("change", "failure", "parts"),
+    [
+        (
+            {"max_penetration_m": PENETRATION_LIMIT_M + 1e-6},
+            "Penetration 54.69 mm is over the baseline limit 54.69 mm",
+            ("worst 39.06 mm", "spread 7.812 mm"),
+        ),
+        (
+            {"max_limit_overshoot_rad": OVERSHOOT_LIMIT_RAD + 1e-6},
+            "limit overshoot 6.267 deg is over the baseline limit 6.267 deg",
+            ("worst 2.686 deg", "spread 1.79 deg"),
+        ),
+    ],
+)
+@pytest.mark.parametrize("phase", ["Drop", "RandomAction"])
+def test_just_over_the_baseline_limit_fails_on_that_metric(
+    phase: str, change: dict[str, Any], failure: str, parts: tuple[str, ...]
+) -> None:
+    failures = judge(result(phase=phase, **change), phase_baseline(phase))
+    assert len(failures) == 1, failures
+    assert failures[0].startswith(failure)
+    for part in (*parts, "seeds 1, 2, 3, 4, 5"):
+        assert part in failures[0]
 
 
-def test_drop_and_random_action_need_the_stock_body_on_the_same_test() -> None:
-    with pytest.raises(ValueError, match="same test"):
-        judge(result())
+@pytest.mark.parametrize("phase", ["Drop", "RandomAction"])
+def test_no_baseline_fails_and_names_the_command_that_builds_one(phase: str) -> None:
+    failures = judge(result(phase=phase, spec_hash="ab" * 32, code_hash="cd" * 32))
+    assert failures == [
+        f"no regression baseline for PhysicsProxySpec {'ab' * 6} and SmokeTest code "
+        f"{'cd' * 6} on this {phase} test: build one with `uv run verify sim --baseline REASON`"
+    ]
+
+
+def test_a_baseline_for_another_test_is_not_judged_against() -> None:
+    with pytest.raises(ValueError, match="another test"):
+        judge(result(envs=4096), phase_baseline())
+
+
+def test_a_baseline_needs_five_distinct_seeds_and_a_reason() -> None:
+    four = [*baseline_results("Drop")[:4], *baseline_results("RandomAction")[:4]]
+    with pytest.raises(ValidationError, match="4 seeds"):
+        SmokeBaseline.of(four, PIN, "too few")
+    repeated = [r.model_copy(update={"seed": 1}) if r.seed == 5 else r for r in four * 2]
+    with pytest.raises(ValidationError, match="repeat"):
+        SmokeBaseline.of(repeated, PIN, "a seed twice")
+    with pytest.raises(ValidationError, match="reason"):
+        smoke_baseline(reason=" ")
+
+
+@pytest.mark.parametrize(
+    ("change", "refusal"),
+    [
+        ({"spec_hash": "1" * 64}, "one PhysicsProxySpec"),
+        ({"spec_hash": None}, "one PhysicsProxySpec"),
+        ({"code_hash": "d" * 64}, "one SmokeTest code"),
+        ({"envs": 4096}, "same settings"),
+    ],
+)
+def test_a_baseline_is_built_from_one_spec_one_code_and_one_test(
+    change: dict[str, Any], refusal: str
+) -> None:
+    results = [*baseline_results("Drop"), *baseline_results("RandomAction")]
+    results[1] = results[1].model_copy(update=change)
+    with pytest.raises(ValueError, match=refusal):
+        SmokeBaseline.of(results, PIN, "mixed")
+
+
+def test_a_baseline_line_holds_the_gated_values_per_seed_and_no_geometry(tmp_path: Path) -> None:
+    path = tmp_path / "smoke-baseline.jsonl"
+    baseline = smoke_baseline()
+    append_record(path, baseline)
+    assert load_baselines(path) == [baseline]
+    line = path.read_text(encoding="utf-8")
+    assert "right_foot" not in line
+    assert "thickness" not in line
+    stored = json.loads(line)
+    assert set(stored) == {"spec_hash", "code_hash", "stack", "reason", "phases"}
+    for phase in stored["phases"]:
+        for seed in phase["seeds"]:
+            assert set(seed) == {"seed", "max_penetration_m", "max_limit_overshoot_rad"}
+
+
+def test_a_baseline_is_found_by_spec_code_stack_and_settings_not_seed() -> None:
+    baselines = [smoke_baseline()]
+    found = find_baseline(baselines, PIN, result(seed=42))
+    assert found is not None
+    assert found.settings.phase == "Drop"
+    float32_offsets = result(contact_offsets_m=(0.05000000074505806, 0.05000000074505806))
+    assert find_baseline(baselines, PIN, float32_offsets) == found
+    assert find_baseline(baselines, OTHER_PIN, result()) is None
     for other in (
-        {"seed": 2},
+        {"spec_hash": "1" * 64},
+        {"code_hash": "d" * 64},
         {"envs": 4096},
+        {"steps": 250},
+        {"dt_s": 1 / 120},
         {"solver_position_iterations": 8},
         {"contact_offsets_m": (0.1, 0.1)},
-        {"phase": "RandomAction"},
+        {"phase": "ZeroGHold"},
     ):
-        with pytest.raises(ValueError, match="same test"):
-            judge(result(), stock(**other))
+        assert find_baseline(baselines, PIN, result(**other)) is None, other
+
+
+def test_a_later_baseline_supersedes_an_earlier_one() -> None:
+    first = smoke_baseline(reason="first")
+    later_results = [
+        r.model_copy(update={"seed": r.seed + 5})
+        for r in [*baseline_results("Drop"), *baseline_results("RandomAction")]
+    ]
+    later = SmokeBaseline.of(later_results, PIN, "later")
+    elsewhere = smoke_baseline(reason="another spec", spec_hash="1" * 64)
+    found = find_baseline([first, later, elsewhere], PIN, result())
+    assert found is not None
+    assert [seed.seed for seed in found.seeds] == [6, 7, 8, 9, 10]
 
 
 def test_random_action_has_its_own_speed_cap_and_no_settling() -> None:
+    baseline = phase_baseline("RandomAction")
     moving = result(phase="RandomAction", settled_link_speed_m_s=5.0)
-    assert judge(moving, stock(phase="RandomAction")) == []
+    assert judge(moving, baseline) == []
     too_fast = result(phase="RandomAction", max_link_speed_m_s=RANDOM_ACTION_MAX_LINK_SPEED_M_S)
-    assert judge(too_fast, stock(phase="RandomAction")) == [
+    assert judge(too_fast, baseline) == [
         f"Link speed {RANDOM_ACTION_MAX_LINK_SPEED_M_S:.3g} m/s is not under "
         f"{RANDOM_ACTION_MAX_LINK_SPEED_M_S:g} m/s"
     ]
+
+
+def test_a_collider_as_deep_as_its_full_thickness_has_not_passed_through() -> None:
+    assert judge(result(max_thickness_share=1.0), phase_baseline()) == []
 
 
 def test_the_measured_phases_are_never_judged() -> None:
@@ -306,7 +478,7 @@ def test_the_measured_phases_are_never_judged() -> None:
     assert judge(result(phase="RandomActionFullRange", max_penetration_m=0.5)) == []
 
 
-def test_zero_g_hold_has_its_own_tighter_limits() -> None:
+def test_zero_g_hold_has_its_own_tighter_limits_and_no_baseline() -> None:
     hold = result(phase="ZeroGHold", max_link_speed_m_s=ZERO_G_MAX_LINK_SPEED_M_S)
     assert judge(hold) == [
         "Link speed 0.05 m/s is not under 0.05 m/s",
@@ -314,18 +486,50 @@ def test_zero_g_hold_has_its_own_tighter_limits() -> None:
     ]
 
 
-def test_the_stock_result_is_found_by_test_and_stack(tmp_path: Path) -> None:
-    pin = load_stack_pin(STACK_TOML)
-    here = RecordedStack.of(pin)
-    elsewhere = here.model_copy(
-        update={"nvidia_driver": here.nvidia_driver.model_copy(update={"version": "1.0"})}
-    )
+def test_the_stock_result_is_found_by_stack_stock_spec_code_and_test(tmp_path: Path) -> None:
     path = tmp_path / "stock-smoke.jsonl"
-    append_stock_record(path, StockSmokeRecord(stack=elsewhere, result=stock(seed=1)))
-    append_stock_record(path, StockSmokeRecord(stack=here, result=stock(seed=2)))
+    append_record(
+        path, StockSmokeRecord(stack=PIN, stock_spec_hash=STOCK_SPEC_HASH, result=stock())
+    )
     records = load_stock_records(path)
-    assert stock_result(records, here, result(seed=1)) is None
-    assert stock_result(records, here, result(seed=2)) == stock(seed=2)
+    assert stock_result(records, PIN, STOCK_SPEC_HASH, result()) == stock()
+    assert stock_result(records, OTHER_PIN, STOCK_SPEC_HASH, result()) is None
+    assert stock_result(records, PIN, "6" * 64, result()) is None
+    for other in (
+        {"code_hash": "d" * 64},
+        {"seed": 2},
+        {"phase": "RandomAction"},
+        {"envs": 4096},
+        {"solver_position_iterations": 8},
+        {"contact_offsets_m": (0.1, 0.1)},
+    ):
+        assert stock_result(records, PIN, STOCK_SPEC_HASH, result(**other)) is None, other
+
+
+def test_the_smoke_test_code_hash_covers_both_files_and_their_paths(tmp_path: Path) -> None:
+    core = tmp_path / "src" / "rig2sim" / "core" / "smoke.py"
+    sim = tmp_path / "src" / "rig2sim" / "sim" / "smoke.py"
+    for file, text in ((core, b"phases\n"), (sim, b"measure\n")):
+        file.parent.mkdir(parents=True)
+        file.write_bytes(text)
+    expected = hashlib.sha256(
+        b"src/rig2sim/core/smoke.py" + b"phases\n" + b"src/rig2sim/sim/smoke.py" + b"measure\n"
+    ).hexdigest()
+    assert smoke_code_hash(core, sim) == expected
+    sim.write_bytes(b"measure differently\n")
+    assert smoke_code_hash(core, sim) != expected
+    with pytest.raises(ValueError, match=r"is not src/rig2sim/core/smoke.py"):
+        smoke_code_hash(sim, core)
+
+
+def test_the_stock_spec_hash_survives_the_describe_file(tmp_path: Path) -> None:
+    loaded = described(spec())
+    file = tmp_path / "stock.json"
+    file.write_text(loaded.model_dump_json(indent=1), encoding="utf-8")
+    read_back = ArticulationDescription.model_validate_json(file.read_text(encoding="utf-8"))
+    assert read_back.description_hash() == loaded.description_hash()
+    changed = loaded.model_copy(update=changed_dof(loaded, "neck_x", stiffness=1.0))
+    assert changed.description_hash() != loaded.description_hash()
 
 
 def test_proportions_of_the_synthetic_proxy() -> None:
