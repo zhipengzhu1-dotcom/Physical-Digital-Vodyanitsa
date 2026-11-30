@@ -3,6 +3,7 @@ PerfRecords it reports, a BakePlan with a frame for every key, lead-in first, th
 the rendered clip, and a Rollout in which only the feet reach the ground."""
 
 import dataclasses
+import re
 from pathlib import Path
 
 from proxy_rigs import body
@@ -15,16 +16,17 @@ from rig2sim.core.bake import (
     LEAD_IN_FRAMES,
     RENDER_FRAMES,
     BakeMeasurements,
+    bake_arguments,
     bake_checks,
     plan_bake,
 )
 from rig2sim.core.bone_map import BoneMap, propose_bone_map
-from rig2sim.core.config import ProxyConfig, load_config
+from rig2sim.core.config import ProxyConfig, SecondaryConfig, load_config
 from rig2sim.core.motion import Clip, only_feet_on_ground
 from rig2sim.core.proxy import build_proxy
 from rig2sim.core.proxy_spec import PhysicsProxySpec, rest_positions
 from rig2sim.core.skeleton import VisualSkeleton
-from rig2sim.verify.bake import final_checkpoint, perf_records
+from rig2sim.verify.bake import BAKE_SCRIPT, final_checkpoint, perf_records
 from rig2sim.verify.repo import CONFIG
 from rig2sim.verify.train import FULL_RUN_ENV_STEPS
 
@@ -65,6 +67,27 @@ def test_a_plan_keys_the_lead_in_and_every_clip_frame_and_frames_the_clip() -> N
     assert (plan.lead_in, len(plan.keys), len(plan.camera)) == (LEAD_IN_FRAMES, 12 + 90, 12)
     assert plan.rest_keys is None
     assert set(plan.foot_bones) == {"left", "right"}
+
+
+def test_the_bake_is_started_with_the_configs_rigid_body_world() -> None:
+    config = load_config(CONFIG).model_copy(
+        update={"secondary": SecondaryConfig(substeps_per_frame=37, solver_iterations=13)}
+    )
+    arguments = bake_arguments("rig.pmx", config, Path("plan.json"), Path("out"))
+    named = dict(zip(arguments[::2], arguments[1::2], strict=True))
+    assert named == {
+        "--source": "rig.pmx",
+        "--metres-per-mmd-unit": repr(config.intake.metres_per_mmd_unit),
+        "--substeps-per-frame": "37",
+        "--solver-iterations": "13",
+        "--plan": "plan.json",
+        "--out": "out",
+    }
+    script = BAKE_SCRIPT.read_text(encoding="utf-8")
+    required = set(re.findall(r'add_argument\("(--[a-z-]+)", [^)]*required=True', script))
+    assert required == set(named)
+    for setting in ("substeps_per_frame", "solver_iterations"):
+        assert f"world.{setting} = arguments.{setting}" in script
 
 
 def perf_line(task: str, timesteps: int, commit: str) -> str:

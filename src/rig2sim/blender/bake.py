@@ -5,18 +5,21 @@ intake:
 
     blender --background --factory-startup --python-use-system-env --python-exit-code 1
         --python src/rig2sim/blender/bake.py -- --source <file> --metres-per-mmd-unit <scale>
-        --plan <plan.json> --out <directory>
+        --substeps-per-frame <n> --solver-iterations <n> --plan <plan.json> --out <directory>
 
 It loads the SourceAsset as intake does, mutes the rig's IK, keys the plan's bones, builds the
-SourceAsset's own rigid bodies with MMD Tools and bakes them over the keyed animation. Into the
-directory it writes measurements.json (core/bake.py BakeMeasurements), rigid_bodies.npz (every
-rigid body's centre in every frame, for core/secondary.py), baked.blend, and clip.mp4: the plan's
-clip frames, after the lead-in, seen from the plan's camera.
+SourceAsset's own rigid bodies with MMD Tools and bakes them over the keyed animation, in a rigid
+body world with the given substeps per frame and solver iterations (config/vodyanitsa.toml,
+[secondary]). Into the directory it writes measurements.json (core/bake.py BakeMeasurements),
+rigid_bodies.npz (every rigid body's centre in every frame, for core/secondary.py), baked.blend,
+and clip.mp4: the plan's clip frames, after the lead-in, seen from the plan's camera. With
+--no-render it writes rigid_bodies.npz and baked.blend alone.
 """
 
 import argparse
 import math
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +45,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Bake a BakePlan onto the VisualRig.")
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--metres-per-mmd-unit", type=float, required=True)
+    parser.add_argument("--substeps-per-frame", type=int, required=True)
+    parser.add_argument("--solver-iterations", type=int, required=True)
+    parser.add_argument("--no-render", action="store_true")
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     arguments = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :])
@@ -74,10 +80,19 @@ def main() -> None:
     for item in bpy.data.objects:
         if item.rigid_body or item.rigid_body_constraint or item.type == "EMPTY":
             item.hide_render = True
-    cache = scene.rigidbody_world.point_cache
+    world = scene.rigidbody_world
+    world.substeps_per_frame = arguments.substeps_per_frame
+    world.solver_iterations = arguments.solver_iterations
+    cache = world.point_cache
     cache.frame_start, cache.frame_end = 1, frames
+    started = time.perf_counter()
     with bpy.context.temp_override(scene=scene, point_cache=cache):
         bpy.ops.ptcache.bake(bake=True)
+    print(
+        f"[bake] rigid body world: {world.substeps_per_frame} substeps per frame, "
+        f"{world.solver_iterations} solver iterations, {frames} frames baked in "
+        f"{time.perf_counter() - started:.1f} s"
+    )
 
     active_ik = tuple(
         f"{bone.name}: {constraint.name}"
@@ -86,26 +101,6 @@ def main() -> None:
         if constraint.type == "IK" and not constraint.mute
     )
     measured = measure(armature, plan, unit, rigid_bodies)
-    bpy.ops.wm.save_as_mainfile(filepath=str(out / "baked.blend"))
-    scene.frame_start = plan.lead_in + 1
-    scene.render.filepath = str(out / "clip.mp4")
-    bpy.ops.render.render(animation=True)
-    rendered = bpy.data.movieclips.load(str(out / "clip.mp4"))
-
-    measurements = BakeMeasurements(
-        muted=muted,
-        active_ik=active_ik,
-        rest_position_error_m=None if rest_error is None else rest_error[0],
-        rest_angle_error_rad=None if rest_error is None else rest_error[1],
-        rest_worst_bone=None if rest_error is None else rest_error[2],
-        rotations=measured.rotations,
-        heads=measured.heads,
-        copies=measured.copies,
-        foot_lowest_m=measured.foot_lowest,
-        rendered_frames=rendered.frame_duration,
-        rendered_fps=rendered.fps,
-    )
-    (out / "measurements.json").write_text(measurements.model_dump_json(), encoding="utf-8")
     index = {item.name: number for number, item in enumerate(rigid_bodies)}
     with (out / "rigid_bodies.npz").open("wb") as file:
         np.savez(
@@ -126,12 +121,39 @@ def main() -> None:
             ).reshape(-1, 2),
             centres=np.asarray(measured.centres, dtype=np.float64) * unit,
         )
+    bpy.ops.wm.save_as_mainfile(filepath=str(out / "baked.blend"))
+    if arguments.no_render:
+        remove_constraints()
+        return
 
-    # Blender frees objects in no set order at exit, and a rigid body constraint freed after its
-    # bodies crashes it inside Bullet. Without the constraints it exits cleanly.
+    scene.frame_start = plan.lead_in + 1
+    scene.render.filepath = str(out / "clip.mp4")
+    bpy.ops.render.render(animation=True)
+    rendered = bpy.data.movieclips.load(str(out / "clip.mp4"))
+
+    measurements = BakeMeasurements(
+        muted=muted,
+        active_ik=active_ik,
+        rest_position_error_m=None if rest_error is None else rest_error[0],
+        rest_angle_error_rad=None if rest_error is None else rest_error[1],
+        rest_worst_bone=None if rest_error is None else rest_error[2],
+        rotations=measured.rotations,
+        heads=measured.heads,
+        copies=measured.copies,
+        foot_lowest_m=measured.foot_lowest,
+        rendered_frames=rendered.frame_duration,
+        rendered_fps=rendered.fps,
+    )
+    (out / "measurements.json").write_text(measurements.model_dump_json(), encoding="utf-8")
+    remove_constraints()
+    print(f"[bake] {frames} frames of {plan.clip} baked, measured and rendered to {out}")
+
+
+def remove_constraints() -> None:
+    """Blender frees objects in no set order at exit, and a rigid body constraint freed after its
+    bodies crashes it inside Bullet. Without the constraints it exits cleanly."""
     for item in [item for item in bpy.data.objects if item.rigid_body_constraint is not None]:
         bpy.data.objects.remove(item)
-    print(f"[bake] {frames} frames of {plan.clip} baked, measured and rendered to {out}")
 
 
 def mute_ik(armature: Any) -> tuple[str, ...]:

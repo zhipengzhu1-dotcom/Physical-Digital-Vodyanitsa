@@ -20,13 +20,14 @@ judges them.
 import itertools
 import math
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Final
 
 from pydantic import NonNegativeFloat, NonNegativeInt, PositiveInt
 
 from rig2sim.core import geometry as g
 from rig2sim.core.bone_map import BoneMap, CanonicalJoint
-from rig2sim.core.config import ProxyConfig
+from rig2sim.core.config import Config, ProxyConfig
 from rig2sim.core.intake import Check, classify_bones, foot_bones
 from rig2sim.core.mesh import MeshStatistics
 from rig2sim.core.motion import Clip, joint_steps, poses_of, sole_heights
@@ -360,6 +361,18 @@ def plan_bake(
             heading(motions[LEAD_IN_FRAMES][ROOT_LINK][1]),
         ),
     )
+
+
+def bake_arguments(source: str, config: Config, plan: Path, out: Path) -> list[str]:
+    """What blender/bake.py is started with, after Blender's own arguments: the SourceAsset at the
+    intake's scale, the BakePlan, and the config's rigid body world for the SecondaryMotion."""
+    return [
+        *("--source", source),
+        *("--metres-per-mmd-unit", repr(config.intake.metres_per_mmd_unit)),
+        *("--substeps-per-frame", str(config.secondary.substeps_per_frame)),
+        *("--solver-iterations", str(config.secondary.solver_iterations)),
+        *("--plan", str(plan), "--out", str(out)),
+    ]
 
 
 def planned_motions(clip: Clip, spec: PhysicsProxySpec) -> list[Motions]:

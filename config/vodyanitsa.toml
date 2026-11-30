@@ -6,6 +6,24 @@
 # MMD Tools imports with by default. At it the VisualRig stands 1.579 m tall (measured, intake).
 metres_per_mmd_unit = 0.08
 
+# The rigid body world the Bake simulates the SecondaryMotion in (blender/bake.py), as
+# bpy.types.RigidBodyWorld names them. Blender 5.2.3's defaults are 10 and 10, which is what the
+# Bake ran with through M5 (measured, read back from each baked.blend of verify all at bf75fec).
+# MMD Tools 4.5.14's build_rig sets neither.
+# Measured, 2026-11-30, on the BakePlans of that run, nine settings up to 80 substeps and 80
+# iterations (build/checks/polish/secondary/sweep/results.jsonl):
+# - Stated bound: the skirt chain 242_q_0_0 stays under 0.7 stretch on the ReferenceMotion's Bake.
+#   At 10 and 40 it is 60.9% there and 56.1% on the Rollout's Bake (70.3% and 62.2% at 10 and 10).
+#   No setting brings it under SECONDARY_MAX_STRETCH, 0.5: every joint past 50% is one of the
+#   skirt's cross joints, whose own limits let the pivot travel 9 to 12 cm, and none leaves its
+#   limits. More solver work cannot shorten travel the SourceAsset's joints permit.
+# - What 40 iterations do buy: chain 439_左qd_1 stretches 6.6% and 2.3% in place of 23.0% and
+#   21.4%. More substeps cost more and make the long hair faster (12.5 m/s at 80 substeps).
+# - Cost: the rigid body bake takes about 85 s in place of 58 s.
+[secondary]
+substeps_per_frame = 10
+solver_iterations = 40
+
 [proxy]
 # Guessed: a 1.58 m adult at a body mass index of 19.
 total_mass_kg = 47.5

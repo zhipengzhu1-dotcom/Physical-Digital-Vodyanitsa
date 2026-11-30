@@ -110,8 +110,16 @@ class ProxyConfig(Frozen):
         return self
 
 
+class SecondaryConfig(Frozen):
+    """The rigid body world the Bake simulates the SecondaryMotion in."""
+
+    substeps_per_frame: PositiveInt
+    solver_iterations: PositiveInt
+
+
 class Config(Frozen):
     intake: IntakeConfig
+    secondary: SecondaryConfig
     proxy: ProxyConfig
 
 

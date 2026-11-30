@@ -21,6 +21,7 @@ from rig2sim.core import geometry as g
 from rig2sim.core.bake import (
     BakeMeasurements,
     BakePlan,
+    bake_arguments,
     bake_checks,
     plan_bake,
     planned_motions,
@@ -150,9 +151,7 @@ def run_bake() -> int:
                 str(blender),
                 *("--background", "--factory-startup", "--python-use-system-env"),
                 *("--python-exit-code", "1", "--python", str(BAKE_SCRIPT), "--"),
-                *("--source", skeleton.source),
-                *("--metres-per-mmd-unit", repr(config.intake.metres_per_mmd_unit)),
-                *("--plan", str(out / "plan.json"), "--out", str(out)),
+                *bake_arguments(skeleton.source, config, out / "plan.json", out),
             ],
             cwd=REPO_ROOT,
             environment=blender_environment(),
