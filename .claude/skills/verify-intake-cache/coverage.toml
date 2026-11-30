@@ -3,12 +3,12 @@
 #
 # Change sync_commit and the hashes only after you have checked that the spec and the replays
 # still describe the code at that commit. `check.py --coverage` prints the current hashes.
-sync_commit = "78df526"
+sync_commit = "1111f1b"
 
 [covered."src/rig2sim/verify/intake.py"]
 intake_holds = "c450a36bec7ed26678d5cffffa9e27e2bf196a9eebb0b646cd55ae67d8eb1731"
 _intake_inputs = "51c2d43fbcf3dfb1731684a97137337245d6ad9a7f3f37de5af1b479c39f4576"
-_build_intake = "7eb4de3423e9a5836c7f5fc55ccd4f5e6fa1499009c780dad9509ca3fedd6339"
+_build_intake = "f2622256091ab1383ab4ae49a43de1d716b4201fcd94753854f278cbf1335468"
 
 [covered."src/rig2sim/blender/intake.py"]
 main = "b1304ef506683cc6e9c993703dd3eb94ae1f32b1fff8e524e06b8472b5458b2e"
