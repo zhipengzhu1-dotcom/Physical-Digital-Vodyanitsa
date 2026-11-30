@@ -16,7 +16,15 @@ from rig2sim.core.proxy_spec import PhysicsProxySpec, rest_poses
 
 def proxy_articulation_cfg(usd: Path, spec: PhysicsProxySpec) -> ArticulationCfg:
     """Spawned in the rest pose: every DOF at its rest value, which Isaac Lab keeps as the
-    default joint position, and the articulation root where the rest pose puts it."""
+    default joint position, and the articulation root where the rest pose puts it. Refuses a USD
+    written from another PhysicsProxySpec (INV-09): verify fast rewrites spec.json, and only
+    verify sim rewrites the USD, so the two can fall out of step."""
+    written = _written_spec_hash(usd)
+    if written != spec.spec_hash():
+        raise ValueError(
+            f"{usd} was written from PhysicsProxySpec {(written or 'none')[:12]}, not "
+            f"{spec.spec_hash()[:12]}; write it again with rig2sim.sim.proxy_usd"
+        )
     position, rotation = rest_poses(spec)[spec.articulation_root]
     articulation = [
         replace(props, solver_position_iteration_count=spec.solver_position_iterations)
@@ -51,3 +59,13 @@ def proxy_articulation_cfg(usd: Path, spec: PhysicsProxySpec) -> ArticulationCfg
             )
         },
     )
+
+
+def _written_spec_hash(usd: Path) -> str | None:
+    """The PhysicsProxySpec hash sim/proxy_usd.py stamps on the USD's default prim."""
+    from pxr import Sdf
+
+    layer = Sdf.Layer.FindOrOpen(str(usd))
+    prim = layer.GetPrimAtPath(layer.defaultPrim and f"/{layer.defaultPrim}")
+    # USD keeps the key "rig2sim:spec_hash" as a dictionary "rig2sim" holding "spec_hash".
+    return None if prim is None else prim.customData.get("rig2sim", {}).get("spec_hash")
