@@ -232,7 +232,9 @@ def test_a_flat_foot_whose_mesh_is_off_the_ground_fails() -> None:
 def test_a_foot_on_an_edge_of_its_collider_is_judged_by_its_carried_vertices() -> None:
     """A heeled shoe's heel tip may be up while the box Collider's corner touches, as the stock
     clip rolls the foot on the ReferenceMotion's frames 115 to 119. A Bake that puts the foot where
-    its own vertices, carried by the Link, are passes; one that lifts it 12 mm past them fails."""
+    its own vertices, carried by the Link, are fails no edge frame; one that lifts it 12 mm past
+    them fails each. A clip with no flat contact frame fails as well, since nothing in it would tie
+    the mesh's feet to the ground."""
     rig, bone_map, proxy, spec, clip = standing()
     vertices = body()[1]
     plan = plan_bake("clip", clip, rig, bone_map, proxy, spec, mesh(), None)
@@ -245,7 +247,7 @@ def test_a_foot_on_an_edge_of_its_collider_is_judged_by_its_carried_vertices() -
         plan, measured_feet(plan, right + 0.012, left + 0.012), on_edge, spec, vertices
     )
 
-    assert followed.failures == ()
+    assert followed.failures == ("no flat contact frame",)
     assert "0 stand flat" in followed.measured
     assert lifted.failures[0] == (
         f"the right foot's lowest vertex is at {(right + 0.012) * 1000:+.1f} mm at frame 0, its "

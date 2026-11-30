@@ -643,7 +643,8 @@ def feet_near_ground(
     edge, so at 13 deg of roll the Collider's corner touches while the heel tip is 10 to 12 mm up,
     as the stock clip has the foot (measured on the ReferenceMotion's frames 115 to 119 and 222 to
     224, build/checks/polish/foot/; accepted with that reason, 2026-11-30). The carried vertices
-    are each foot bone's dominant vertices at rest (build/intake/vertices.json)."""
+    are each foot bone's dominant vertices at rest (build/intake/vertices.json). A Bake with no
+    flat contact frame fails: nothing in it would tie the mesh's feet to the ground."""
     motions = planned_motions(clip, spec)
     rest = {
         side: np.array(
@@ -691,7 +692,7 @@ def feet_near_ground(
         f"corner, the carried vertices' lowest at most {worst_tilted[0] * 1000:+.1f} mm "
         f"({worst_tilted[1] or 'none'}, frame {worst_tilted[2]}); limit "
         f"{GROUND_TOLERANCE_M * 1000:g} mm",
-        failures=tuple(shown) or (() if flat + tilted else ("no contact frame",)),
+        failures=tuple(shown) or (() if flat else ("no flat contact frame",)),
     )
 
 
