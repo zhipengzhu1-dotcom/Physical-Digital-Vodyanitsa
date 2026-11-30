@@ -5,12 +5,12 @@ Runs inside Isaac Lab, one process per phase, since the phases differ in gravity
 
     python -m rig2sim.sim.smoke --usd <proxy.usda> --spec <spec.json> --phase Drop \
         --seed <seed> --out <result.json>
-    python -m rig2sim.sim.smoke --stock driven --phase RandomAction --seed 1 --envs 4096 \
+    python -m rig2sim.sim.smoke --stock body --phase RandomAction --seed 1 --envs 4096 \
         --position-iterations 8 --contact-offset 0.05 --out <result.json>
 
-`--stock plain` is the stock humanoid as Isaac Lab ships it; `--stock driven` sets its knee and
-elbow drives (sim/stock.py). Without `--position-iterations` or `--contact-offset` the robot keeps
-its own.
+`--stock plain` is the stock humanoid as Isaac Lab ships it; `--stock body` is the stock body of
+the task this repo owns, its knee and elbow drives authored and the published gains
+(sim/stock_body.py). Without `--position-iterations` or `--contact-offset` the robot keeps its own.
 
 Penetration comes from PhysX: the separations of the contacts it reports for every Link, with
 each other and with the ground. Each contact's approach speed is the speed of its two bodies
@@ -62,7 +62,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run one SmokeTest phase on an articulation.")
     robot = parser.add_mutually_exclusive_group(required=True)
     robot.add_argument("--usd", type=Path, help="A PhysicsProxy USD, with --spec.")
-    robot.add_argument("--stock", choices=("plain", "driven"), help="The stock humanoid.")
+    robot.add_argument("--stock", choices=("plain", "body"), help="The stock humanoid.")
     parser.add_argument("--spec", type=Path)
     parser.add_argument("--phase", choices=PHASES + MEASURED_PHASES, required=True)
     parser.add_argument("--seed", type=int, required=True)
@@ -97,12 +97,12 @@ def _articulation(args: argparse.Namespace, spec: PhysicsProxySpec | None) -> tu
     from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxCollisionCfg
 
     from rig2sim.sim.proxy_asset import proxy_articulation_cfg
-    from rig2sim.sim.stock import DRIVEN_HUMANOID_28_CFG
+    from rig2sim.sim.stock_body import STOCK_BODY_CFG
 
     if spec is not None:
         cfg, name = proxy_articulation_cfg(args.usd.resolve(), spec), "PhysicsProxy"
-    elif args.stock == "driven":
-        cfg, name = DRIVEN_HUMANOID_28_CFG, "stock humanoid, knee and elbow drives set"
+    elif args.stock == "body":
+        cfg, name = STOCK_BODY_CFG, "stock body: knee and elbow drives authored, published gains"
     else:
         cfg, name = HUMANOID_28_CFG, "stock humanoid"
     spawn = replace(cfg.spawn, activate_contact_sensors=True)

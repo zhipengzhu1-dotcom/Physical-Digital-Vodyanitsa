@@ -27,8 +27,15 @@ TASKS = {
         iterations=400,
         seed=42,
     ),
-    "stock-driven": Task(
-        gym_id="Rig2sim-Humanoid-AMP-Dance-DrivenHinges-Direct",
+    "stock-body": Task(
+        gym_id="Rig2sim-AMP-Dance-StockBody",
+        rl_library="skrl",
+        algorithm="AMP",
+        iterations=400,
+        seed=42,
+    ),
+    "stock-body-gear-limits": Task(
+        gym_id="Rig2sim-AMP-Dance-StockBody-GearLimits",
         rl_library="skrl",
         algorithm="AMP",
         iterations=400,

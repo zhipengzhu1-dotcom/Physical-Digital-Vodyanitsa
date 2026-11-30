@@ -1,4 +1,4 @@
-"""The spawner of the stock humanoid variant whose knee and elbow drives PhysX reads (sim/stock.py).
+"""The spawner of the stock body, whose knee and elbow drives PhysX reads (sim/stock_body.py).
 It imports pxr, so only Isaac Lab's spawn, after Kit starts, imports this module."""
 
 from typing import Any

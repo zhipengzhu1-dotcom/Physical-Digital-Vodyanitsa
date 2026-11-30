@@ -11,7 +11,7 @@ the Y-up PMX axes into Blender's Z-up.
 
 import math
 from collections.abc import Sequence
-from typing import NewType
+from typing import Final, NewType
 
 PositionM = NewType("PositionM", tuple[float, float, float])
 """A point in metres, Z-up."""
@@ -31,6 +31,12 @@ def quaternion_from_blender(wxyz: Sequence[float]) -> QuaternionXYZW:
     """A Blender quaternion, which is scalar first."""
     w, x, y, z = wxyz
     return QuaternionXYZW((x, y, z, w))
+
+
+MOTION_LOADER_TO_XYZW: Final = (1, 2, 3, 0)
+"""The index order that turns MotionLoader quaternions, scalar first, into scalar last along an
+array's last axis: `rotations[..., MOTION_LOADER_TO_XYZW]`. For the Isaac Lab task, which loads a
+whole clip at once; `quaternion_from_motion_loader` is the same for one quaternion."""
 
 
 def quaternion_from_motion_loader(wxyz: Sequence[float]) -> QuaternionXYZW:
