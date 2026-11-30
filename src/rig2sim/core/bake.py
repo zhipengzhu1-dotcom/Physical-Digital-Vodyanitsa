@@ -23,13 +23,15 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
+import numpy as np
+from numpy.typing import NDArray
 from pydantic import NonNegativeFloat, NonNegativeInt, PositiveInt
 
 from rig2sim.core import geometry as g
 from rig2sim.core.bone_map import BoneMap, CanonicalJoint
 from rig2sim.core.config import Config, ProxyConfig
 from rig2sim.core.intake import Check, classify_bones, foot_bones
-from rig2sim.core.mesh import MeshStatistics
+from rig2sim.core.mesh import DominantVertices, MeshStatistics
 from rig2sim.core.motion import (
     Clip,
     joint_steps,
@@ -403,9 +405,10 @@ def bake_checks(
     reference: Clip,
     spec: PhysicsProxySpec,
     segments_of: Sequence[Segment],
+    vertices: DominantVertices,
 ) -> tuple[Check, ...]:
     """`clip` holds the baked frames after the lead-in. `reference` is the ReferenceMotion, whose
-    largest steps bound the Bake's."""
+    largest steps bound the Bake's. `vertices` are the VisualRig's at rest."""
     frames = _frames(plan, measured, clip)
     if frames.failures:
         return (frames,)
@@ -416,7 +419,7 @@ def bake_checks(
         _segment_directions(plan, measured, clip, segments_of),
         _copies(measured),
         _steps(plan, measured, reference),
-        feet_near_ground(plan, measured, clip, spec),
+        feet_near_ground(plan, measured, clip, spec, vertices),
     ]
     return tuple(checks)
 
@@ -626,18 +629,30 @@ def _steps(plan: BakePlan, measured: BakeMeasurements, reference: Clip) -> Check
 
 
 def feet_near_ground(
-    plan: BakePlan, measured: BakeMeasurements, clip: Clip, spec: PhysicsProxySpec
+    plan: BakePlan,
+    measured: BakeMeasurements,
+    clip: Clip,
+    spec: PhysicsProxySpec,
+    vertices: DominantVertices,
 ) -> Check:
-    """On a contact frame where the foot stands flat, every corner of its sole within the ground
-    tolerance, the VisualRig foot's lowest vertex is within that tolerance of the ground too. A
-    foot rolled onto an edge or a corner of its box Collider is reported and not judged: the
-    VisualRig wears a heeled shoe, whose heel tip sits 44 mm inside the box's outer edge, so at 13
-    deg of roll the Collider's corner touches while the heel tip is 10 to 12 mm up, as the stock
-    clip has the foot (measured on the ReferenceMotion's frames 115 to 119 and 222 to 224,
-    build/checks/polish/foot/; accepted with that reason, 2026-11-30)."""
+    """On every contact frame the VisualRig foot's lowest vertex is where the foot's own vertices,
+    carried rigidly by its Link, put it, within the ground tolerance; on a frame where the foot
+    stands flat, every corner of its sole within that tolerance, the lowest vertex is within it of
+    the ground as well. A foot rolled onto an edge or a corner of its box Collider may stand
+    higher: the VisualRig wears a heeled shoe, whose heel tip sits 44 mm inside the box's outer
+    edge, so at 13 deg of roll the Collider's corner touches while the heel tip is 10 to 12 mm up,
+    as the stock clip has the foot (measured on the ReferenceMotion's frames 115 to 119 and 222 to
+    224, build/checks/polish/foot/; accepted with that reason, 2026-11-30). The carried vertices
+    are each foot bone's dominant vertices at rest (build/intake/vertices.json)."""
+    motions = planned_motions(clip, spec)
+    rest = {
+        side: np.array(
+            [point for bone in bones for point in vertices.by_bone.get(bone, ())], dtype=np.float64
+        ).reshape(-1, 3)
+        for side, bones in plan.foot_bones.items()
+    }
     flat = tilted = 0
-    worst = (0.0, "", 0)
-    worst_tilted = (0.0, "", 0)
+    worst_off = worst_flat = worst_tilted = (0.0, "", 0)
     failures: list[str] = []
     for frame in range(clip.frames):
         poses = poses_of(clip, frame)
@@ -646,27 +661,46 @@ def feet_near_ground(
             if sole > CONTACT_SOLE_HEIGHT_M:
                 continue
             lowest = measured.foot_lowest_m[side][plan.lead_in + frame]
-            if max(corners[side]) > GROUND_TOLERANCE_M:
+            carried = _lowest(motions[plan.lead_in + frame][f"{side}_foot"], rest[side])
+            stands_flat = max(corners[side]) <= GROUND_TOLERANCE_M
+            if stands_flat:
+                flat += 1
+                worst_flat = max(worst_flat, (lowest, side, frame), key=_size)
+            else:
                 tilted += 1
-                if abs(lowest) > abs(worst_tilted[0]):
-                    worst_tilted = (lowest, side, frame)
-                continue
-            flat += 1
-            if abs(lowest) > abs(worst[0]):
-                worst = (lowest, side, frame)
-            if abs(lowest) > GROUND_TOLERANCE_M:
+                worst_tilted = max(worst_tilted, (carried, side, frame), key=_size)
+            worst_off = max(worst_off, (lowest - carried, side, frame), key=_size)
+            if abs(lowest - carried) > GROUND_TOLERANCE_M or (
+                stands_flat and abs(lowest) > GROUND_TOLERANCE_M
+            ):
                 failures.append(
-                    f"the {side} foot's lowest vertex is at {lowest * 1000:+.1f} mm "
-                    f"at frame {frame}"
+                    f"the {side} foot's lowest vertex is at {lowest * 1000:+.1f} mm at frame "
+                    f"{frame}, its carried vertices' at {carried * 1000:+.1f} mm"
+                    + ("" if stands_flat else ", on an edge or corner")
                 )
     shown = (*failures[:5], *([f"and {len(failures) - 5} more"] if len(failures) > 5 else []))
     return Check(
-        name="feet within 1 cm of the ground on flat contact frames",
+        name="feet where their Link carries them on every contact frame, within 1 cm of the "
+        "ground where flat",
         measured=f"{flat + tilted} foot-frames in contact (sole within "
-        f"{CONTACT_SOLE_HEIGHT_M * 1000:g} mm of the ground); {flat} stand flat, the lowest "
-        f"vertex at most {worst[0] * 1000:+.1f} mm ({worst[1] or 'none'}, frame {worst[2]}), "
-        f"limit {GROUND_TOLERANCE_M * 1000:g} mm; {tilted} stand on an edge or corner, not "
-        f"judged, at most {worst_tilted[0] * 1000:+.1f} mm ({worst_tilted[1] or 'none'}, frame "
-        f"{worst_tilted[2]})",
-        failures=tuple(shown) or (() if flat else ("no flat contact frame",)),
+        f"{CONTACT_SOLE_HEIGHT_M * 1000:g} mm of the ground): the lowest vertex at most "
+        f"{worst_off[0] * 1000:+.2f} mm from where the foot's vertices carried rigidly by its "
+        f"Link put it ({worst_off[1] or 'none'}, frame {worst_off[2]}); {flat} stand flat, the "
+        f"lowest vertex at most {worst_flat[0] * 1000:+.1f} mm off the ground "
+        f"({worst_flat[1] or 'none'}, frame {worst_flat[2]}); {tilted} stand on an edge or "
+        f"corner, the carried vertices' lowest at most {worst_tilted[0] * 1000:+.1f} mm "
+        f"({worst_tilted[1] or 'none'}, frame {worst_tilted[2]}); limit "
+        f"{GROUND_TOLERANCE_M * 1000:g} mm",
+        failures=tuple(shown) or (() if flat + tilted else ("no contact frame",)),
     )
+
+
+def _size(found: tuple[float, str, int]) -> float:
+    return abs(found[0])
+
+
+def _lowest(motion: g.Pose, points: NDArray[np.float64]) -> float:
+    """The height of the lowest of these points once `motion` carries them."""
+    (_, _, z), (x, y, qz, w) = motion
+    up = np.array([2 * (x * qz - y * w), 2 * (y * qz + x * w), 1 - 2 * (x * x + y * y)])
+    return float((points @ up).min()) + z

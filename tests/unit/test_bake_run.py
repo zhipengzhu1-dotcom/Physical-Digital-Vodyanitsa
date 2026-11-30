@@ -22,9 +22,11 @@ from rig2sim.core.bake import (
     bake_checks,
     feet_near_ground,
     plan_bake,
+    planned_motions,
 )
 from rig2sim.core.bone_map import BoneMap, propose_bone_map
 from rig2sim.core.config import ProxyConfig, SecondaryConfig, load_config
+from rig2sim.core.mesh import DominantVertices
 from rig2sim.core.motion import Clip, only_feet_on_ground, poses_of, sole_heights
 from rig2sim.core.proxy import build_proxy
 from rig2sim.core.proxy_spec import PhysicsProxySpec, rest_positions
@@ -141,7 +143,7 @@ def test_the_frame_count_fails_on_a_clip_file_with_frames_missing() -> None:
         rendered_frames=RENDER_FRAMES - 1,
         rendered_fps=30.0,
     )
-    (check,) = bake_checks(plan, measured, clip, clip, spec, ())
+    (check,) = bake_checks(plan, measured, clip, clip, spec, (), body()[1])
     assert check.failures == (
         f"the clip file has {RENDER_FRAMES - 1} frames at 30 fps, not 300 at 30",
     )
@@ -161,7 +163,8 @@ def test_only_the_feet_may_reach_the_ground() -> None:
     assert all("shin" in failure for failure in failures)
 
 
-def measured_feet(plan: BakePlan, lowest_m: float) -> BakeMeasurements:
+def measured_feet(plan: BakePlan, lowest_m: float, left_m: float | None = None) -> BakeMeasurements:
+    """Each foot's lowest vertex at `lowest_m` in every frame, the left one at `left_m` if given."""
     frames = len(plan.keys)
     return BakeMeasurements(
         muted=(),
@@ -172,7 +175,10 @@ def measured_feet(plan: BakePlan, lowest_m: float) -> BakeMeasurements:
         rotations=((g.IDENTITY,) * len(plan.keyed),) * frames,
         heads=((g.ORIGIN,) * len(plan.measured_bones),) * frames,
         copies=(),
-        foot_lowest_m={"left": (lowest_m,) * frames, "right": (lowest_m,) * frames},
+        foot_lowest_m={
+            "left": (lowest_m if left_m is None else left_m,) * frames,
+            "right": (lowest_m,) * frames,
+        },
         rendered_frames=RENDER_FRAMES,
         rendered_fps=30.0,
     )
@@ -198,25 +204,50 @@ def rolled(clip: Clip, spec: PhysicsProxySpec, angle: float) -> Clip:
     )
 
 
+def carried_lowest(
+    plan: BakePlan, clip: Clip, spec: PhysicsProxySpec, vertices: DominantVertices, side: str
+) -> float:
+    """The height of the foot's lowest vertex in the clip's first frame, each vertex carried by the
+    foot Link's motion as the Bake keys it."""
+    motion = planned_motions(clip, spec)[plan.lead_in][f"{side}_foot"]
+    return min(
+        g.transform(motion, point)[2]
+        for bone in plan.foot_bones[side]
+        for point in vertices.by_bone.get(bone, ())
+    )
+
+
 def test_a_flat_foot_whose_mesh_is_off_the_ground_fails() -> None:
     rig, bone_map, proxy, spec, clip = standing()
+    vertices = body()[1]
     plan = plan_bake("clip", clip, rig, bone_map, proxy, spec, mesh(), None)
     flat = rolled(clip, spec, 0.0)
 
-    assert feet_near_ground(plan, measured_feet(plan, 0.004), flat, spec).failures == ()
-    lifted = feet_near_ground(plan, measured_feet(plan, 0.012), flat, spec)
-    assert lifted.failures[0] == "the right foot's lowest vertex is at +12.0 mm at frame 0"
+    assert feet_near_ground(plan, measured_feet(plan, 0.004), flat, spec, vertices).failures == ()
+    lifted = feet_near_ground(plan, measured_feet(plan, 0.012), flat, spec, vertices)
+    assert lifted.failures[0].startswith("the right foot's lowest vertex is at +12.0 mm at frame 0")
     assert lifted.failures[-1].startswith("and ")
 
 
-def test_a_foot_on_an_edge_of_its_collider_is_reported_and_not_judged() -> None:
-    """A heeled shoe's heel tip is up while the box Collider's corner touches: the foot as the
-    stock clip rolls it on the ReferenceMotion's frames 115 to 119."""
+def test_a_foot_on_an_edge_of_its_collider_is_judged_by_its_carried_vertices() -> None:
+    """A heeled shoe's heel tip may be up while the box Collider's corner touches, as the stock
+    clip rolls the foot on the ReferenceMotion's frames 115 to 119. A Bake that puts the foot where
+    its own vertices, carried by the Link, are passes; one that lifts it 12 mm past them fails."""
     rig, bone_map, proxy, spec, clip = standing()
+    vertices = body()[1]
     plan = plan_bake("clip", clip, rig, bone_map, proxy, spec, mesh(), None)
     on_edge = rolled(clip, spec, math.radians(13))
+    right = carried_lowest(plan, on_edge, spec, vertices, "right")
+    left = carried_lowest(plan, on_edge, spec, vertices, "left")
 
-    check = feet_near_ground(plan, measured_feet(plan, 0.012), on_edge, spec)
+    followed = feet_near_ground(plan, measured_feet(plan, right, left), on_edge, spec, vertices)
+    lifted = feet_near_ground(
+        plan, measured_feet(plan, right + 0.012, left + 0.012), on_edge, spec, vertices
+    )
 
-    assert check.failures == ("no flat contact frame",)
-    assert "stand on an edge or corner, not judged, at most +12.0 mm" in check.measured
+    assert followed.failures == ()
+    assert "0 stand flat" in followed.measured
+    assert lifted.failures[0] == (
+        f"the right foot's lowest vertex is at {(right + 0.012) * 1000:+.1f} mm at frame 0, its "
+        f"carried vertices' at {right * 1000:+.1f} mm, on an edge or corner"
+    )

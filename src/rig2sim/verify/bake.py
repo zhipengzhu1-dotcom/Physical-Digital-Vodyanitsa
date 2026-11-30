@@ -32,7 +32,7 @@ from rig2sim.core.bake import (
 from rig2sim.core.bone_map import BoneMap
 from rig2sim.core.config import load_config
 from rig2sim.core.intake import Check
-from rig2sim.core.mesh import MeshStatistics
+from rig2sim.core.mesh import DominantVertices, MeshStatistics
 from rig2sim.core.motion import Clip, no_penetration, only_feet_on_ground, soles_above_ground
 from rig2sim.core.perf import PerfRecord
 from rig2sim.core.proxy_spec import PhysicsProxySpec
@@ -150,6 +150,7 @@ def run_bake(task: str = M5_TASK) -> int:
     skeleton = VisualSkeleton.model_validate_json(_intake("skeleton.json"))
     bone_map = BoneMap.model_validate_json(_intake("bone_map.json"))
     mesh = MeshStatistics.model_validate_json(_intake("mesh_statistics.json"))
+    vertices = DominantVertices.model_validate_json(_intake("vertices.json"))
     config = load_config(CONFIG)
     limbs = segments(skeleton, bone_map, config.proxy)
     shown = first_frames(reference, rollout.frames)
@@ -181,7 +182,7 @@ def run_bake(task: str = M5_TASK) -> int:
         measured = BakeMeasurements.model_validate_json(
             (out / "measurements.json").read_text(encoding="utf-8")
         )
-        checks = list(bake_checks(plan, measured, clip, reference, spec, limbs))
+        checks = list(bake_checks(plan, measured, clip, reference, spec, limbs, vertices))
         if name == "rollout":
             checks += [
                 soles_above_ground(clip, spec),
