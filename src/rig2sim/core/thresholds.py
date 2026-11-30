@@ -129,6 +129,14 @@ is the angle ZeroGHold allows a joint to drift. Neither binds on her first basel
 spread is 0.170 and 0.670 of a thickness and 2.26 and 2.65 deg on Drop and RandomAction
 (build/sim/20261130T063831Z)."""
 
+ROLLOUT_PENETRATION_TOLERANCE: Final = SMOKE_BASELINE_PENETRATION_FLOOR
+"""M5, a Rollout's Penetration (user, 2026-11-30): replayed from the Rollout's Link poses, two
+non-adjacent Colliders fail only when they overlap deeper than this share of the thinner one's full
+thickness, the configured Penetration tolerance of the SmokeTest. PhysX lets touching Colliders
+overlap by a hair: the tracking Policy's Rollout put the two feet 0.05 mm into each other at frame
+141, and the check failed it with no tolerance at all. The ReferenceMotion, built kinematically,
+keeps no tolerance."""
+
 FK_MAX_POSITION_ERROR_M: Final = 1e-4
 FK_MAX_ANGLE_ERROR_RAD: Final = math.radians(0.01)
 """M3: how far core forward kinematics may place a Link from where PhysX does, on random poses.

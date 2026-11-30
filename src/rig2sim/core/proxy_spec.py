@@ -503,6 +503,14 @@ def placed(link: Link) -> Collider:
     return collider.model_copy(update={"center": g.add(link.origin, collider.center)})
 
 
+def thickness(collider: Collider) -> float:
+    """A Collider's full thickness: a sphere's or capsule's diameter, a box's smallest edge. The
+    SmokeTest holds Penetration as a share of it (sim/smoke.py reads the same off the stage)."""
+    if isinstance(collider, Box):
+        return 2 * min(collider.half_extents)
+    return 2 * collider.radius
+
+
 def box_corners(box: Box) -> tuple[g.Vector, g.Vector]:
     return g.sub(box.center, box.half_extents), g.add(box.center, box.half_extents)
 

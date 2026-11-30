@@ -16,13 +16,21 @@ from rig2sim.core.motion import (
     Clip,
     dof_velocities,
     motion_checks,
+    no_penetration,
     overlaps,
     poses_of,
     sole_heights,
 )
 from rig2sim.core.proxy import build_proxy
-from rig2sim.core.proxy_spec import Box, PhysicsProxySpec, link_poses, rest_positions
+from rig2sim.core.proxy_spec import (
+    Box,
+    PhysicsProxySpec,
+    link_poses,
+    rest_positions,
+    thickness,
+)
 from rig2sim.core.retarget import Retargeted, retarget
+from rig2sim.core.thresholds import ROLLOUT_PENETRATION_TOLERANCE
 from rig2sim.core.units import motion_loader_from_quaternion, quaternion_from_motion_loader
 from rig2sim.verify.repo import CONFIG
 
@@ -187,6 +195,34 @@ def test_arms_left_inside_the_hips_fail_the_penetration_check() -> None:
     assert "pelvis and right_lower_arm overlap by" in failures_of(
         unretargeted, spec, unretargeted, spec.spec_hash()
     )
+
+
+def feet_overlapping(spec: PhysicsProxySpec, depth_m: float) -> Clip:
+    """The rest pose with the right foot moved left until the two feet overlap by `depth_m`."""
+    clip = stock_like(spec, [rest_positions(spec)])
+    pair = [("right_foot", "left_foot")]
+    gap = overlaps(spec, poses_of(clip, 0), pair, margin=1.0)[0][0]
+    right = clip.body_names.index("right_foot")
+    moved = tuple(
+        g.add(at, (0.0, gap + depth_m, 0.0)) if index == right else at
+        for index, at in enumerate(clip.body_positions[0])
+    )
+    clip = broken(clip, body_positions=(moved,))
+    assert overlaps(spec, poses_of(clip, 0), pair)[0][0] == pytest.approx(-depth_m, abs=1e-9)
+    return clip
+
+
+def test_a_rollout_overlap_within_the_penetration_tolerance_passes() -> None:
+    """The tracking Rollout's feet touched by under 0.05 mm at frame 141 (user, 2026-11-30)."""
+    spec = proxy()
+    touching = feet_overlapping(spec, 0.05e-3)
+    assert no_penetration(touching, spec, ROLLOUT_PENETRATION_TOLERANCE).failures == ()
+    assert no_penetration(touching, spec).failures, "the ReferenceMotion keeps no tolerance"
+    feet = [thickness(spec.link(f"{side}_foot").collider) for side in ("right", "left")]
+    deeper = feet_overlapping(spec, 1.5 * ROLLOUT_PENETRATION_TOLERANCE * min(feet))
+    failures = no_penetration(deeper, spec, ROLLOUT_PENETRATION_TOLERANCE).failures
+    assert len(failures) == 1
+    assert "right_foot and left_foot overlap by" in failures[0]
 
 
 def test_body_poses_off_the_dof_values_fail() -> None:

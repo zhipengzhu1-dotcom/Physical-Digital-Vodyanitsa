@@ -40,6 +40,7 @@ from rig2sim.core.rollout import RolloutRecord
 from rig2sim.core.secondary import Chain, judge_chains
 from rig2sim.core.skeleton import VisualSkeleton
 from rig2sim.core.stack import load_stack_pin
+from rig2sim.core.thresholds import ROLLOUT_PENETRATION_TOLERANCE
 from rig2sim.core.units import quaternion_from_motion_loader
 from rig2sim.verify.evaluate import policy_spec_hash
 from rig2sim.verify.host import blender_executable, check_stack_pin
@@ -185,7 +186,7 @@ def run_bake(task: str = M5_TASK) -> int:
             checks += [
                 soles_above_ground(clip, spec),
                 only_feet_on_ground(clip, spec),
-                no_penetration(clip, spec),
+                no_penetration(clip, spec, ROLLOUT_PENETRATION_TOLERANCE),
             ]
         results[name] = (checks, chains_of_bake(out, plan, clip, spec))
 

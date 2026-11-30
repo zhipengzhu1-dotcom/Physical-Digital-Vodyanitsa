@@ -28,6 +28,7 @@ from rig2sim.core.proxy_spec import (
     link_poses,
     non_adjacent_pairs,
     place,
+    thickness,
 )
 from rig2sim.core.skeleton import Sha256
 from rig2sim.core.stack import Frozen
@@ -623,25 +624,34 @@ def _steps(clip: Clip, stock: Clip) -> Check:
     )
 
 
-def no_penetration(clip: Clip, spec: PhysicsProxySpec) -> Check:
+def no_penetration(clip: Clip, spec: PhysicsProxySpec, tolerance: float = 0.0) -> Check:
+    """Two non-adjacent Colliders fail when they overlap deeper than `tolerance` times the thinner
+    one's full thickness."""
     pairs = [(a.name, b.name) for a, b in non_adjacent_pairs(spec)]
+    thinner = {
+        (a, b): min(thickness(spec.link(a).collider), thickness(spec.link(b).collider))
+        for a, b in pairs
+    }
     worst = (math.inf, "", "", 0)
     failures: list[str] = []
     for frame in range(clip.frames):
         for distance, a, b in overlaps(spec, poses_of(clip, frame), pairs):
             if distance < worst[0]:
                 worst = (distance, a, b, frame)
-            if distance < 0 and len(failures) < 5:
+            if -distance > tolerance * thinner[a, b] and len(failures) < 5:
                 failures.append(
-                    f"{a} and {b} overlap by {-distance * 1000:.1f} mm at frame {frame}"
+                    f"{a} and {b} overlap by {-distance * 1000:.2g} mm "
+                    f"({-distance / thinner[a, b]:.2g} of a thickness) at frame {frame}"
                 )
     measured = (
         "no pair came within 1 cm"
         if worst[0] == math.inf
-        else f"closest {worst[1]} and {worst[2]}, {worst[0] * 1000:+.1f} mm at frame {worst[3]}"
+        else f"closest {worst[1]} and {worst[2]}, {worst[0] * 1000:+.2g} mm "
+        f"({worst[0] / thinner[worst[1], worst[2]]:+.2g} of a thickness) at frame {worst[3]}"
     )
     return Check(
-        name="no Penetration between non-adjacent Links, replayed kinematically",
+        name="no Penetration between non-adjacent Links, replayed kinematically"
+        + (f", beyond {tolerance:g} of the thinner Collider's thickness" if tolerance else ""),
         measured=measured,
         failures=tuple(failures),
     )
