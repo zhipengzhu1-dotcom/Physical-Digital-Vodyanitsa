@@ -20,12 +20,17 @@ from rig2sim.core.description import (
 )
 from rig2sim.core.proxy import build_proxy
 from rig2sim.core.proxy_spec import PhysicsProxySpec, placed
-from rig2sim.core.smoke import SmokePhaseResult, judge, penetration_allowed_m
+from rig2sim.core.smoke import (
+    SmokePhaseResult,
+    judge,
+    penetration_allowed_m,
+    random_action_overshoot_limit_rad,
+    random_action_penetration_limit_m,
+)
 from rig2sim.core.thresholds import (
     PENETRATION_BASE_M,
     PENETRATION_SPEED_FACTOR,
     RANDOM_ACTION_MAX_LINK_SPEED_M_S,
-    RANDOM_ACTION_MAX_PENETRATION_M,
     ZERO_G_MAX_LINK_SPEED_M_S,
 )
 from rig2sim.verify.repo import CONFIG
@@ -191,9 +196,11 @@ def result(**changes: Any) -> SmokePhaseResult:
         "max_link_speed_m_s": 12.0,
         "max_joint_drift_rad": 0.5,
         "max_limit_overshoot_rad": math.radians(1),
+        "rotation_vector_flips": 0,
+        "deepest_contact": ("right_foot", "ground", 2.0, 40),
         "limit_overshoot_by_dof_rad": {"right_ankle_y": math.radians(1)},
-        "wrapped_joint_steps": 0,
         "link_speed_by_link_m_s": {"right_hand": 12.0},
+        "smallest_collider_radius_m": 0.026,
         "max_penetration_m": 0.03,
         "penetration_excess_m": -0.002,
         "worst_contact_depth_m": 0.02,
@@ -245,27 +252,43 @@ def test_no_contact_deeper_than_the_rules_base_passes_at_any_depth_reported() ->
     assert judge(result(penetration_excess_m=None, max_penetration_m=0.009)) == []
 
 
-def test_random_action_is_judged_by_the_stock_limits_not_the_drops() -> None:
-    """Thrashing Links never settle, and drives press them deep: neither fails RandomAction."""
-    thrashing = result(
+def test_random_action_is_judged_by_its_own_limits_not_the_drops() -> None:
+    """Moving Links never settle and may break the Drop's speed rule for Penetration: neither
+    fails RandomAction, which has a speed limit, a limit per DOF and a depth limit of its own."""
+    radius = 0.026
+    deepest = random_action_penetration_limit_m(radius)
+    moving = result(
         phase="RandomAction",
         settled_link_speed_m_s=5.0,
-        max_link_speed_m_s=50.0,
-        max_penetration_m=0.3,
+        max_penetration_m=0.99 * deepest,
         penetration_excess_m=0.25,
+        smallest_collider_radius_m=radius,
     )
-    assert judge(thrashing) == []
-    too_fast = result(phase="RandomAction", max_link_speed_m_s=RANDOM_ACTION_MAX_LINK_SPEED_M_S)
+    assert judge(moving) == []
+    too_fast = result(
+        phase="RandomAction",
+        max_link_speed_m_s=RANDOM_ACTION_MAX_LINK_SPEED_M_S,
+        max_penetration_m=0.001,
+    )
     assert judge(too_fast) == [
         f"Link speed {RANDOM_ACTION_MAX_LINK_SPEED_M_S:.3g} m/s is not under "
         f"{RANDOM_ACTION_MAX_LINK_SPEED_M_S:g} m/s"
     ]
-    too_deep = result(phase="RandomAction", max_penetration_m=RANDOM_ACTION_MAX_PENETRATION_M)
-    assert judge(too_deep)[0].startswith("Penetration")
+    over = random_action_overshoot_limit_rad("right_ankle_y")
+    past = result(
+        phase="RandomAction",
+        limit_overshoot_by_dof_rad={"right_ankle_y": over},
+        max_penetration_m=0.001,
+    )
+    assert judge(past)[0].startswith("right_ankle_y limit overshoot")
+    at_the_radius = result(phase="RandomAction", max_penetration_m=radius)
+    assert judge(at_the_radius)[0].startswith("Penetration")
+    assert deepest <= radius
 
 
-def test_a_limp_drop_is_measured_and_never_judged() -> None:
+def test_the_measured_phases_are_never_judged() -> None:
     assert judge(result(phase="LimpDrop", non_finite=True, max_link_speed_m_s=1e12)) == []
+    assert judge(result(phase="RandomActionFullRange", max_penetration_m=0.5)) == []
 
 
 def test_zero_g_hold_has_its_own_tighter_limits() -> None:

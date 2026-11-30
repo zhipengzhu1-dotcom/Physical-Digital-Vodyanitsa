@@ -1,11 +1,19 @@
 """SmokeTest: the check of a PhysicsProxy in three judged phases, ZeroGHold, Drop and
-RandomAction, plus LimpDrop, which is measured and never judged (CONTRACT.md M2). sim/smoke.py
-measures one phase; this module holds the phases' definitions and judges them."""
+RandomAction, plus LimpDrop and RandomActionFullRange, which are measured and never judged
+(CONTRACT.md M2 and M3.5). sim/smoke.py measures one phase; this module holds the phases'
+definitions and judges them."""
 
 import math
 from typing import Any, Final, Literal
 
-from pydantic import NonNegativeFloat, PositiveFloat, PositiveInt, computed_field, model_validator
+from pydantic import (
+    NonNegativeFloat,
+    NonNegativeInt,
+    PositiveFloat,
+    PositiveInt,
+    computed_field,
+    model_validator,
+)
 
 from rig2sim.core.stack import Frozen
 from rig2sim.core.thresholds import (
@@ -16,22 +24,27 @@ from rig2sim.core.thresholds import (
     PENETRATION_SPEED_FACTOR,
     RANDOM_ACTION_MAX_LIMIT_OVERSHOOT_RAD,
     RANDOM_ACTION_MAX_LINK_SPEED_M_S,
-    RANDOM_ACTION_MAX_PENETRATION_M,
+    RANDOM_ACTION_PENETRATION_SHARE_OF_SMALLEST_RADIUS,
     ZERO_G_MAX_JOINT_DRIFT_RAD,
     ZERO_G_MAX_LINK_SPEED_M_S,
 )
 
-Phase = Literal["ZeroGHold", "Drop", "RandomAction", "LimpDrop"]
+Phase = Literal["ZeroGHold", "Drop", "RandomAction", "LimpDrop", "RandomActionFullRange"]
 PHASES: Final[tuple[Phase, ...]] = ("ZeroGHold", "Drop", "RandomAction")
 """The judged phases.
 
 - ZeroGHold: gravity off, every drive holding the rest pose.
 - Drop: gravity on, every drive holding the rest pose, from a random tilt.
-- RandomAction: as Drop, but each DOF's target is drawn uniformly over its range every
-  TARGET_INTERVAL_STEPS steps, as an untrained Policy sets them.
+- RandomAction: as Drop, but every TARGET_INTERVAL_STEPS steps the targets come from the actions
+  a newly initialised Policy draws, through the task's action mapping: the stock AMP agent's
+  policy network, built with the phase's seed, acting on the task's observations.
 """
-MEASURED_PHASES: Final[tuple[Phase, ...]] = ("LimpDrop",)
-"""Measured and reported, never judged: Drop with every drive off."""
+MEASURED_PHASES: Final[tuple[Phase, ...]] = ("LimpDrop", "RandomActionFullRange")
+"""Measured and reported, never judged.
+
+- LimpDrop: Drop with every drive off.
+- RandomActionFullRange: as RandomAction, but each target drawn uniformly over its DOF's range.
+"""
 
 SMOKE_ENVS: Final = 64
 SMOKE_STEPS: Final = 500
@@ -76,18 +89,26 @@ class SmokePhaseResult(Frozen):
     max_joint_drift_rad: NonNegativeFloat
     """From the rest pose, every DOF at its rest value."""
     max_limit_overshoot_rad: NonNegativeFloat
-    """Past a joint limit. A 3-DOF joint's is measured on its rotation (sim/smoke.py)."""
+    """How far a DOF's position went past its limit, without the rotation-vector flip
+    (sim/smoke.py)."""
+    rotation_vector_flips: NonNegativeInt
+    """Joint-steps where PhysX's rotation vector flipped and the measurement undid it."""
     limit_overshoot_by_dof_rad: dict[str, float]
-    wrapped_joint_steps: int
-    """Joint-steps where a 3-DOF joint's rotation was measured on its flipped rotation vector."""
     link_speed_by_link_m_s: dict[str, float]
+    smallest_collider_radius_m: PositiveFloat
+    """The smallest radius of a sphere or capsule, or half extent of a box, over the Colliders."""
     max_penetration_m: NonNegativeFloat
+    deepest_contact: tuple[str, str, NonNegativeFloat, NonNegativeInt] | None
+    """The deepest contact deeper than PENETRATION_BASE_M: its two Links (or the ground), its
+    approach speed and its step. None when no contact went deeper."""
     penetration_excess_m: float | None
     """How far the contact furthest over the Penetration rule goes past what the rule allows.
     Negative when every contact is within it. None when no contact is deeper than the rule's
     base, which no approach speed can break."""
     worst_contact_depth_m: NonNegativeFloat
     worst_contact_approach_m_s: NonNegativeFloat
+    """Approach speed: the two bodies' relative velocity along the contact normal, two steps before
+    the step that reports the contact."""
     settled_link_speed_m_s: NonNegativeFloat
     """The largest per-env mean Link speed over the last SETTLE_WINDOW_STEPS steps."""
     contacts: int
@@ -112,6 +133,18 @@ class SmokePhaseResult(Frozen):
     @property
     def env_steps_per_s(self) -> float:
         return self.envs * self.steps / self.physics_wall_s
+
+
+def random_action_overshoot_limit_rad(dof: str) -> float:
+    """RandomAction: a DOF may pass its limit as far as the stock body's same DOF does under the
+    same test, with margin (core/thresholds.py), and never less than the Drop allows."""
+    return max(DROP_MAX_LIMIT_OVERSHOOT_RAD, RANDOM_ACTION_MAX_LIMIT_OVERSHOOT_RAD.get(dof, 0.0))
+
+
+def random_action_penetration_limit_m(smallest_collider_radius_m: float) -> float:
+    """RandomAction: a contact may sink less than the robot's smallest Collider radius, so no
+    Collider passes through another or the ground."""
+    return RANDOM_ACTION_PENETRATION_SHARE_OF_SMALLEST_RADIUS * smallest_collider_radius_m
 
 
 def penetration_allowed_m(approach_m_s: float, dt_s: float) -> float:
@@ -145,17 +178,27 @@ def judge(result: SmokePhaseResult) -> list[str]:
             "joint drift", result.max_joint_drift_rad, ZERO_G_MAX_JOINT_DRIFT_RAD, "deg", degrees
         )
         return failures
-    if result.phase == "Drop":
-        speed, overshoot = DROP_MAX_LINK_SPEED_M_S, DROP_MAX_LIMIT_OVERSHOOT_RAD
-    else:
-        speed, overshoot = RANDOM_ACTION_MAX_LINK_SPEED_M_S, RANDOM_ACTION_MAX_LIMIT_OVERSHOOT_RAD
-    at_most("Link speed", result.max_link_speed_m_s, speed, "m/s")
-    at_most("joint-limit overshoot", result.max_limit_overshoot_rad, overshoot, "deg", degrees)
     if result.phase == "RandomAction":
+        at_most("Link speed", result.max_link_speed_m_s, RANDOM_ACTION_MAX_LINK_SPEED_M_S, "m/s")
+        for dof, over in result.limit_overshoot_by_dof_rad.items():
+            limit = random_action_overshoot_limit_rad(dof)
+            at_most(f"{dof} limit overshoot", over, limit, "deg", degrees)
         at_most(
-            "Penetration", result.max_penetration_m, RANDOM_ACTION_MAX_PENETRATION_M, "mm", 1000
+            "Penetration",
+            result.max_penetration_m,
+            random_action_penetration_limit_m(result.smallest_collider_radius_m),
+            "mm",
+            1000,
         )
         return failures
+    at_most("Link speed", result.max_link_speed_m_s, DROP_MAX_LINK_SPEED_M_S, "m/s")
+    at_most(
+        "joint-limit overshoot",
+        result.max_limit_overshoot_rad,
+        DROP_MAX_LIMIT_OVERSHOOT_RAD,
+        "deg",
+        degrees,
+    )
     if result.penetration_excess_m is not None and result.penetration_excess_m > 0:
         allowed = penetration_allowed_m(result.worst_contact_approach_m_s, result.dt_s)
         failures.append(

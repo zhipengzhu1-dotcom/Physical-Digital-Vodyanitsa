@@ -13,20 +13,27 @@ the task this repo owns, its knee and elbow drives authored and the published ga
 (sim/stock_body.py). Without `--position-iterations` or `--contact-offset` the robot keeps its own.
 
 Penetration comes from PhysX: the separations of the contacts it reports for every Link, with
-each other and with the ground. Each contact's approach speed is the speed of its two bodies
-relative to each other two steps before the step that reports it, the ground counting as still.
-That is how the second-opinion review of M2 measured it (build/scratch/review-fable/diag_drop.py).
+each other and with the ground. Each contact's approach speed is its two bodies' relative velocity
+along the contact normal two steps before the step that reports it, the ground counting as still.
 `--scatter` writes every contact deeper than SCATTER_FLOOR_M as depth and approach speed.
 
-Limit overshoot of a 3-DOF joint is measured on its rotation. Its positions are a rotation
-vector, which flips to the other side at 180 deg, so a coordinate far past one limit can be the
-same rotation as a little past the opposite one. The smaller of the two counts.
+Limit overshoot is how far each DOF's position goes past its limit, without the rotation-vector
+flip. PhysX reports a 3-DOF joint's positions as a rotation vector no longer than 180 deg, so a
+joint turned to 185 deg reads as 175 deg the other way, and its coordinates jump. Each step takes
+the form of the rotation vector closest to the last step's (adding or taking away a full turn
+along its axis), so the coordinates move on continuously and a joint 5 deg past a 180 deg limit
+reads 5 deg past it. The steps where that changed the form are counted.
+
+RandomAction's actions come from the stock AMP agent's policy network as skrl builds it before any
+training, seeded with the phase's seed: its observations are the task's (sim/amp_env.py), scaled
+by an untrained RunningStandardScaler, and its actions go through the task's action mapping.
 """
 
 import argparse
 import json
 import math
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from isaaclab.app import add_launcher_args
@@ -47,6 +54,12 @@ from rig2sim.core.smoke import (
 )
 from rig2sim.core.thresholds import PENETRATION_BASE_M, PENETRATION_SPEED_FACTOR
 from rig2sim.sim.launch import simulation
+
+AGENT_CFG = "skrl_dance_amp_cfg.yaml"
+"""The stock dance task's skrl agent config, in isaaclab_tasks.contrib.humanoid_amp.agents."""
+KEY_BODIES = ("right_hand", "left_hand", "right_foot", "left_foot")
+REFERENCE_BODY = "torso"
+"""What the task's observation reads (sim/amp_env.py, sim/amp_env_cfg.py)."""
 
 CONTACTS_PER_LINK = 16
 """Room in PhysX's contact buffer for each Link of each env."""
@@ -259,26 +272,29 @@ def run_phase(
     offsets = as_torch(robot.root_view.get_contact_offsets())
     limits = robot.data.joint_pos_limits.torch
     low, high = limits[..., 0], limits[..., 1]
+    act = _initial_policy(args.seed, robot, device) if args.phase == "RandomAction" else None
     names = list(robot.data.joint_names)
     triplets = [
         [names.index(f"{name[:-2]}_{axis}") for axis in "xyz"]
         for name in names
         if name.endswith("_x") and {f"{name[:-2]}_y", f"{name[:-2]}_z"} <= set(names)
     ]
-    wraps = 0
+    unwrapped = rest.clone().double()
+    flips = 0
 
-    def limit_overshoot(position: torch.Tensor) -> torch.Tensor:
-        nonlocal wraps
-        over = torch.maximum(low - position, position - high).clamp(min=0)
+    def without_flip(position: torch.Tensor) -> torch.Tensor:
+        """Each 3-DOF joint's rotation vector in the form closest to the last step's."""
+        nonlocal unwrapped, flips
+        out = position.clone()
         for dofs in triplets:
             vector = position[:, dofs]
-            length = vector.norm(dim=1, keepdim=True).clamp(min=1e-9)
-            other = vector * (1 - 2 * math.pi / length)
-            other_over = torch.maximum(low[:, dofs] - other, other - high[:, dofs]).clamp(min=0)
-            flipped = other_over.max(dim=1).values < over[:, dofs].max(dim=1).values
-            over[:, dofs] = torch.where(flipped[:, None], other_over, over[:, dofs])
-            wraps += int(flipped.sum())
-        return over
+            turn = 2 * math.pi * vector / vector.norm(dim=1, keepdim=True).clamp(min=1e-9)
+            forms = torch.stack([vector, vector - turn, vector + turn])
+            nearest = (forms - unwrapped[:, dofs]).norm(dim=-1).argmin(dim=0)
+            out[:, dofs] = forms[nearest, torch.arange(len(vector), device=vector.device)]
+            flips += int((nearest != 0).sum())
+        unwrapped = out
+        return out
 
     targets = rest.clone()
     non_finite = False
@@ -294,8 +310,15 @@ def run_phase(
     velocities = [still, still]
     """Flat body velocities after each of the last two steps, the ground still in the last row."""
     scatter: list[torch.Tensor] = []
+    deepest_contact: tuple[str, str, float, int] | None = None
+
+    def name_of(flat: int) -> str:
+        return "ground" if flat == ground else links[flat % len(links)]
+
     for step in range(SMOKE_STEPS):
-        if args.phase == "RandomAction" and step % TARGET_INTERVAL_STEPS == 0:
+        if act is not None and step % TARGET_INTERVAL_STEPS == 0:
+            targets = act()
+        if args.phase == "RandomActionFullRange" and step % TARGET_INTERVAL_STEPS == 0:
             draw = torch.rand(rest.shape, generator=generator, device=device)
             targets = low + (high - low) * draw
         robot.actuators.target_command.set_position_index(value=targets)
@@ -323,10 +346,13 @@ def run_phase(
         max_speed = max(max_speed, float(speed.max()))
         speed_by_link = torch.maximum(speed_by_link, speed.max(dim=0).values)
         max_drift = max(max_drift, float((joint_pos - rest).abs().max()))
-        overshoot = limit_overshoot(joint_pos)
+        continuous = without_flip(joint_pos)
+        overshoot = torch.maximum(low - continuous, continuous - high).clamp(min=0)
         overshoot_by_dof = torch.maximum(overshoot_by_dof, overshoot.max(dim=0).values)
         speeds.append(speed.mean(dim=1))
-        _, _, _, separations, counts, _, others = contact_view.get_raw_contact_data(SMOKE_DT_S)
+        _, _, normals, separations, counts, _, others = contact_view.get_raw_contact_data(
+            SMOKE_DT_S
+        )
         counts_t = as_torch(counts).long()
         reported = int(counts_t.sum())
         contacts += reported
@@ -335,11 +361,21 @@ def run_phase(
             usable = min(reported, capacity)
             depth = finite(-as_torch(separations)[:usable].flatten()).clamp(min=0)
             step_deepest = float(depth.max())
-            deepest = max(deepest, step_deepest)
             if step_deepest > PENETRATION_BASE_M or args.scatter is not None:
                 body = torch.repeat_interleave(sensor_body, counts_t)[:usable]
                 other = bodies_of(as_torch(others).cpu().numpy()[:usable].astype(np.uint64))
-                approach = (velocities[0][body] - velocities[0][other]).norm(dim=-1)
+                normal = as_torch(normals)[:usable].double()
+                approach = finite(
+                    ((velocities[0][body] - velocities[0][other]) * normal).sum(-1).abs()
+                )
+                if step_deepest > deepest:
+                    at = int(depth.argmax())
+                    deepest_contact = (
+                        name_of(int(body[at])),
+                        name_of(int(other[at])),
+                        float(approach[at]),
+                        step,
+                    )
                 excess = depth - (
                     PENETRATION_BASE_M + PENETRATION_SPEED_FACTOR * approach * SMOKE_DT_S
                 )
@@ -353,6 +389,7 @@ def run_phase(
                             [depth[deep], approach[deep], (other[deep] == ground).float()], 1
                         )
                     )
+            deepest = max(deepest, step_deepest)
         velocities = [velocities[1], torch.cat([velocity.flatten(0, 1), still[:1]])]
     settled = torch.stack(speeds[-SETTLE_WINDOW_STEPS:]).mean(dim=0)
     result = SmokePhaseResult(
@@ -370,12 +407,14 @@ def run_phase(
         max_link_speed_m_s=max_speed,
         max_joint_drift_rad=max_drift,
         max_limit_overshoot_rad=float(overshoot_by_dof.max()),
-        wrapped_joint_steps=wraps,
+        rotation_vector_flips=flips,
         limit_overshoot_by_dof_rad=dict(
             zip(robot.data.joint_names, overshoot_by_dof.tolist(), strict=True)
         ),
         link_speed_by_link_m_s=dict(zip(links, speed_by_link.tolist(), strict=True)),
+        smallest_collider_radius_m=_smallest_collider_radius(),
         max_penetration_m=deepest,
+        deepest_contact=deepest_contact,
         penetration_excess_m=None if worst[0] == -math.inf else worst[0],
         worst_contact_depth_m=worst[1],
         worst_contact_approach_m_s=worst[2],
@@ -385,6 +424,72 @@ def run_phase(
         contact_capacity=capacity,
     )
     return result, torch.cat(scatter).tolist() if scatter else []
+
+
+def _initial_policy(seed: int, robot: object, device: object) -> Callable[[], object]:
+    """Targets from a newly built Policy's actions: the stock AMP agent's policy network and
+    observation scaler as skrl makes them before any training, seeded with `seed`, acting on the
+    task's observation of `robot`, mapped as the task maps actions."""
+    import gymnasium as gym
+    import isaaclab_tasks.contrib.humanoid_amp.agents as agents
+    import numpy as np
+    import torch
+    import yaml
+    from skrl.resources.preprocessors.torch import RunningStandardScaler
+    from skrl.utils.model_instantiators.torch import gaussian_model
+
+    from rig2sim.sim.amp_env import compute_obs, pd_targets
+
+    data = robot.data  # pyright: ignore[reportAttributeAccessIssue]
+    observation = gym.spaces.Box(-np.inf, np.inf, (81,))
+    action = gym.spaces.Box(-np.inf, np.inf, (len(data.joint_names),))
+    config = yaml.safe_load((Path(agents.__file__).parent / AGENT_CFG).read_text(encoding="utf-8"))
+    policy_cfg = {key: value for key, value in config["models"]["policy"].items() if key != "class"}
+    torch.manual_seed(seed)
+    policy = gaussian_model(
+        observation_space=observation, action_space=action, device=device, **policy_cfg
+    ).to(device)
+    scaler = RunningStandardScaler(observation, device=device).to(device)
+    names = list(data.body_names)
+    reference = names.index(REFERENCE_BODY)
+    keys = [names.index(name) for name in KEY_BODIES]
+    limits = data.joint_pos_limits.torch
+
+    def targets() -> torch.Tensor:
+        observed = compute_obs(
+            data.joint_pos.torch,
+            data.joint_vel.torch,
+            data.body_pos_w.torch[:, reference],
+            data.body_quat_w.torch[:, reference],
+            data.body_lin_vel_w.torch[:, reference],
+            data.body_ang_vel_w.torch[:, reference],
+            data.body_pos_w.torch[:, keys],
+        )
+        with torch.no_grad():
+            actions = policy.act({"observations": scaler(observed)}, role="policy")[0]
+        return pd_targets(actions, limits[..., 0], limits[..., 1])
+
+    return targets
+
+
+def _smallest_collider_radius() -> float:
+    """Over env 0's Colliders on the stage: a sphere's or capsule's radius, a box's half extent."""
+    import isaaclab.sim as sim_utils
+    from pxr import Usd, UsdGeom
+
+    from rig2sim.core.proxy_spec import Box
+    from rig2sim.sim.describe import SHAPES, stage_collider
+
+    root = sim_utils.get_current_stage().GetPrimAtPath("/World/envs/env_0/Robot")
+    cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+    sizes: list[float] = []
+    for prim in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
+        if prim.HasAPI("PhysicsCollisionAPI") and prim.GetTypeName() in SHAPES:
+            collider = stage_collider(prim, cache.GetLocalToWorldTransform(prim))
+            sizes.append(
+                min(collider.half_extents) if isinstance(collider, Box) else collider.radius
+            )
+    return min(sizes)
 
 
 if __name__ == "__main__":

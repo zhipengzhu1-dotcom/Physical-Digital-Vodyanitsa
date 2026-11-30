@@ -53,6 +53,7 @@ The `VisualRig` is a skinned mesh. Isaac Lab simulates articulated rigid bodies.
   - `RandomAction`: as `Drop`, with drives on and each target drawn across its joint range every control step. Limits from the stock humanoid, its knee and elbow drives authored, under the same test.
   - `LimpDrop`: `Drop` with the drives off. Measured and reported, never judged.
   Changed on 2026-11-29 by the user's decisions 1 and 2: one `Penetration` rule replaces the two-tier limit, and `RandomAction` is a gate where a drives-off phase is not.
+  Changed in M3.5: `RandomAction` takes its actions from an untrained `Policy` through the task's action mapping, and the full-range version, `RandomActionFullRange`, is measured and never judged.
 - These limits are starting values. Change them only with evidence, in `core/thresholds.py`, with the reason in the commit.
 - **Done-when**: `uv run verify sim` exits 0 on three runs with different seeds.
 

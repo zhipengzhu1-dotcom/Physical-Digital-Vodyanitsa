@@ -105,17 +105,21 @@ def run_sim(*, seed: int) -> int:
         "",
         "## SmokeTest",
         "",
-        "| Phase | Blowup | Link speed max | Joint drift max | Limit overshoot max | "
-        "Penetration max | Contact furthest over the rule | Settled Link speed | Result |",
-        "| :--- | :--- | ---: | ---: | ---: | ---: | :--- | ---: | :--- |",
+        "| Phase | Blowup | Link speed max | Joint drift max | Limit overshoot max (flips) | "
+        "Penetration max: deepest contact | Contact furthest over the rule | Settled Link speed "
+        "| Result |",
+        "| :--- | :--- | ---: | ---: | ---: | :--- | :--- | ---: | :--- |",
         *(
             f"| {r.phase} | {'yes' if r.non_finite else 'none'} | {r.max_link_speed_m_s:.3g} m/s | "
             f"{math.degrees(r.max_joint_drift_rad):.3g} deg | "
-            f"{math.degrees(r.max_limit_overshoot_rad):.3g} deg | "
-            f"{r.max_penetration_m * 1000:.4g} mm | {_worst_contact(r)} | "
+            f"{math.degrees(r.max_limit_overshoot_rad):.3g} deg ({r.rotation_vector_flips}) | "
+            f"{r.max_penetration_m * 1000:.4g} mm: {_deepest(r)} | {_worst_contact(r)} | "
             f"{r.settled_link_speed_m_s:.3g} m/s | {_verdict(r.phase, failures[r.phase])} |"
             for r in results
         ),
+        "",
+        f"RandomAction's Penetration limit is under the smallest Collider radius, "
+        f"{results[0].smallest_collider_radius_m * 1000:.1f} mm.",
         "",
         "## Against the stock humanoid, as Isaac Lab loads both, at rest",
         "",
@@ -138,6 +142,13 @@ def _worst_contact(result: SmokePhaseResult) -> str:
         f"{result.worst_contact_depth_m * 1000:.4g} mm at {result.worst_contact_approach_m_s:.3g} "
         f"m/s, {allowed * 1000:.4g} mm allowed"
     )
+
+
+def _deepest(result: SmokePhaseResult) -> str:
+    if result.deepest_contact is None:
+        return f"none deeper than {PENETRATION_BASE_M * 1000:g} mm"
+    first, second, approach, step = result.deepest_contact
+    return f"{first} and {second} at {approach:.3g} m/s, step {step}"
 
 
 def _verdict(phase: str, failures: list[str]) -> str:

@@ -1,7 +1,7 @@
 """Read back what Isaac Lab loads for an articulation: names, limits, gains, masses, inertia,
 centres of mass and Colliders. For the D2 round trip and the comparison with the stock humanoid.
 
-    python -m rig2sim.sim.describe --stock --out <description.json>
+    python -m rig2sim.sim.describe --stock --out <description.json>   (the stock body)
     python -m rig2sim.sim.describe --usd <proxy.usda> --spec <spec.json> --out <description.json>
 
 Masses, inertia, centres of mass, limits, gains and default joint positions come from the
@@ -40,7 +40,7 @@ def _moved(collider: Collider, by: tuple[float, float, float]) -> Collider:
     return collider.model_copy(update={"center": move(collider.center)})
 
 
-def _shape(prim: Any, world: Any) -> Collider:
+def stage_collider(prim: Any, world: Any) -> Collider:
     """The Collider a USD gprim describes, in the world. Its scale is in `world`; a capsule's
     ends sit at plus and minus half its height along its axis."""
     from pxr import Gf
@@ -88,13 +88,13 @@ def main() -> None:
         import torch
         from isaaclab.scene import InteractiveSceneCfg
         from isaaclab.utils import configclass, instantiate, replace
-        from isaaclab_assets import HUMANOID_28_CFG
         from pxr import Usd, UsdGeom
 
         from rig2sim.sim.proxy_asset import proxy_articulation_cfg
+        from rig2sim.sim.stock_body import STOCK_BODY_CFG
 
         if args.stock:
-            robot_cfg, name = HUMANOID_28_CFG, "stock humanoid (isaaclab_assets HUMANOID_28_CFG)"
+            robot_cfg, name = STOCK_BODY_CFG, "stock body (sim/stock_body.py)"
         else:
             spec = PhysicsProxySpec.model_validate_json(args.spec.read_text(encoding="utf-8"))
             robot_cfg, name = proxy_articulation_cfg(args.usd.resolve(), spec), str(args.usd)
@@ -130,7 +130,7 @@ def main() -> None:
                 colliders.append(
                     DescribedCollider(
                         link=body.GetName(),
-                        collider=_shape(prim, world),
+                        collider=stage_collider(prim, world),
                         contact_offset_m=offset.Get()
                         if offset and offset.HasAuthoredValue()
                         else None,

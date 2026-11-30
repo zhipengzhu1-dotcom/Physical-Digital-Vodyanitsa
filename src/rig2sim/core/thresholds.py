@@ -90,16 +90,32 @@ DROP_MAX_SETTLED_LINK_SPEED_M_S: Final = 0.1
 """SmokeTest, Drop: gravity on, random initial tilt. The settled speed is the mean Link speed
 over the last steps of the phase. CONTRACT.md starting values."""
 
-RANDOM_ACTION_MAX_LINK_SPEED_M_S: Final = 72.0
-RANDOM_ACTION_MAX_LIMIT_OVERSHOOT_RAD: Final = math.radians(83.5)
-RANDOM_ACTION_MAX_PENETRATION_M: Final = 0.465
-"""SmokeTest, RandomAction, user decision 2: from the stock humanoid with its knee and elbow drives
-authored (sim/stock.py), under the same test at 4096 envs, seeds 1 to 3, times 1.25. Its peaks:
-Link speed 54.7 to 57.6 m/s (a hand), limit overshoot 64.0 to 66.8 deg (a shoulder x, past the
-180 deg where its rotation vector flips), Penetration 301 to 372 mm. A 64-env run samples fewer
-envs, so these leave it more room than the stock's own 64-env peaks would.
-Evidence: build/checks/B/limits/driven-*.json. The PhysicsProxy at 4096 envs reaches 89 to 98 m/s
-and 413 to 538 mm (proxy-*.json)."""
+RANDOM_ACTION_MAX_LINK_SPEED_M_S: Final = 12.2
+RANDOM_ACTION_MAX_LIMIT_OVERSHOOT_RAD: Final[dict[str, float]] = {
+    f"{side}_{dof}": math.radians(degrees)
+    for side in ("right", "left")
+    for dof, degrees in (
+        ("hip_x", 3.1),
+        ("ankle_x", 10.9),
+        ("ankle_y", 20.5),
+        ("ankle_z", 8.8),
+    )
+}
+"""SmokeTest, RandomAction (M3.5): from the stock body (sim/stock_body.py) under the same test at
+4096 envs, times 1.25; a DOF not listed may overshoot as much as the Drop allows. Seeds 2, 4, 5
+and 6: Link speed 9.4 to 9.8 m/s (a hand), overshoot at most 16.4 deg (an ankle y), 2.4 deg at a
+hip x, under 1.5 deg elsewhere. Each pair takes the larger side's, since the body is symmetric.
+Seeds 1 and 3 are left out: an untrained Policy built with them targets a shoulder near 180 deg,
+where its rotation vector flips, and the arm spins at the 100 rad/s joint velocity cap (3,979 and
+73,546 flipped joint-steps, 35 and 44 m/s, shoulders 130 to 287 deg past their limits). Capping
+the 3-DOF targets at 175 deg stops it on the PhysicsProxy (build/checks/m35/random-action/
+cap_proto.py), so the spin is the task's action mapping meeting the stock's 180 deg limits.
+Evidence: build/checks/m35/random-action/stock-ra-4096-s*.json."""
+RANDOM_ACTION_PENETRATION_SHARE_OF_SMALLEST_RADIUS: Final = 1.0
+"""SmokeTest, RandomAction (M3.5, user): Penetration stays below the smallest Collider radius,
+so no Collider passes through another or the ground. The stock body breaks it too: 67 to 91 mm
+against its 27.5 mm hand radius, from hands that reach the ground at 4.8 to 6.9 m/s along the
+normal, 8 to 12 cm a physics step."""
 
 FK_MAX_POSITION_ERROR_M: Final = 1e-4
 FK_MAX_ANGLE_ERROR_RAD: Final = math.radians(0.01)
@@ -144,6 +160,9 @@ binding contact sinks 30.0 mm at 5.88 m/s, which needs 0.204. The stock humanoid
 elbow drives authored needs 0.95 (51.3 mm at 2.62 m/s) and breaks this rule on 442 contacts.
 Evidence: build/checks/d1/fit.json and penetration-vs-approach.png.
 
-RandomAction is judged by RANDOM_ACTION_MAX_PENETRATION_M instead. Its drives push Links into
-each other and into the ground at low speed (the PhysicsProxy: 101 mm at 0.2 m/s), which no
-speed term describes: the same fit needs k of 27 there, and the stock humanoid more."""
+That fit predates M3.5: it took the approach speed as the relative speed, not its part along
+the contact normal, and the PhysicsProxy's drives at 57.3 times the published gains. With the
+published gains her Drop comes to rest with a hand 23 to 27 mm into the ground, near its 24 mm
+radius, at 0.06 to 0.8 m/s, at 4, 8 and 16 position iterations
+(build/checks/m35/solver/Drop-*.json), which no speed term describes. Not refitted: a fit to
+those contacts would pass them by construction. RandomAction has a depth limit of its own."""
