@@ -1,10 +1,11 @@
-"""Measure the share of envs a Policy keeps upright, under one condition: with or without
-pushes. core/evaluation.py holds the rules: env count, length, initial states, pushes, seed.
+"""Measure the share of envs a Policy keeps upright, under one condition, with or without
+pushes, over one segment of the ReferenceMotion, its dance or its ending. core/evaluation.py
+holds the rules: env count, length, initial states, pushes, seed.
 
-Runs inside Isaac Lab, one process per condition:
+Runs inside Isaac Lab, one process per condition and segment:
 
     python -m rig2sim.sim.evaluate --task <gym id> --algorithm AMP \
-        --checkpoint <agent.pt> [--pushes] --out <evaluation.json>
+        --checkpoint <agent.pt> [--pushes] [--segment dance|ending] --out <evaluation.json>
 """
 
 import argparse
@@ -22,6 +23,7 @@ from rig2sim.core.evaluation import (
     LIMIT_RULE,
     PUSH_INTERVAL_S,
     PUSH_SPEED_M_S,
+    SEGMENTS,
     TORQUE_RULE,
     UPRIGHT_RULE,
     Evaluation,
@@ -35,6 +37,9 @@ def main() -> None:
     parser.add_argument("--algorithm", required=True, help="skrl algorithm, for example AMP.")
     parser.add_argument("--checkpoint", type=Path, required=True, help="skrl agent checkpoint.")
     parser.add_argument("--pushes", action="store_true", help="Push the root Link at intervals.")
+    parser.add_argument(
+        "--segment", choices=SEGMENTS, default="dance", help="Where the envs start in the motion."
+    )
     parser.add_argument("--out", type=Path, required=True, help="JSON file for the result.")
     add_launcher_args(parser)
     args = parser.parse_args()
@@ -83,7 +88,14 @@ def main() -> None:
 
         # The task's reset draws motion times at random. The rule fixes them instead.
         motion = task._motion_loader
-        starts = np.arange(EVALUATION_ENVS) * motion.duration / EVALUATION_ENVS
+        first, last = (
+            (0.0, motion.dance_duration)
+            if args.segment == "dance"
+            else (motion.dance_duration, motion.start_duration)
+        )
+        if last <= first:
+            raise SystemExit(f"{env_cfg.motion_file} has no ending to measure")
+        starts = first + np.arange(EVALUATION_ENVS) * (last - first) / EVALUATION_ENVS
         motion.sample_times = lambda num_samples, duration=None: starts[:num_samples]
 
         generator = torch.Generator(device=task.device).manual_seed(EVALUATION_SEED)
@@ -143,6 +155,7 @@ def main() -> None:
             task_id=args.task,
             checkpoint=str(args.checkpoint),
             pushes=args.pushes,
+            segment=args.segment,
             envs=task.num_envs,
             seconds=steps * task.step_dt,
             control_steps=steps,

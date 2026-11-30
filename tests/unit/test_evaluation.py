@@ -67,7 +67,10 @@ def test_m4_passes_at_80_percent_upright_under_pushes() -> None:
 
 def test_m4_fails_under_80_percent_upright_under_pushes() -> None:
     assert judge_evaluation(evaluation(upright_envs=204)) == [
-        "204 of 256 envs upright under pushes, 79.7%, is under 80%"
+        "dance: 204 of 256 envs upright under pushes, 79.7%, is under 80%"
+    ]
+    assert judge_evaluation(evaluation(upright_envs=204, segment="ending")) == [
+        "ending: 204 of 256 envs upright under pushes, 79.7%, is under 80%"
     ]
 
 

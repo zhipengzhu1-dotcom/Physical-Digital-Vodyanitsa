@@ -169,3 +169,21 @@ def test_tracking_error_matches_dofs_by_name() -> None:
     )
 
     assert tracking_error(reference, rollout).mean_joint_error_rad == pytest.approx(0.0)
+
+
+def test_tracking_error_over_a_part_of_the_clip_measures_that_part_alone() -> None:
+    """The dance and the ending are measured apart: a Rollout that drifts from frame 250 shows no
+    drift over the frames before 200, and its largest drift's frame counts from 200."""
+    rows = tuple(
+        tuple(g.add(p, (0.0, 0.3, 0.0)) if frame >= 250 else p for p in row)
+        for frame, row in enumerate(REFERENCE.body_positions[:300])
+    )
+    later = dataclasses.replace(clip(list(range(300))), body_positions=rows)
+
+    before = tracking_error(REFERENCE, later, 0, 200)
+    after = tracking_error(REFERENCE, later, 200)
+    assert (before.frames, before.largest_root_drift_m) == (200, 0.0)
+    assert (after.frames, after.largest_root_drift_frame) == (100, 50)
+    assert after.final_root_drift_m == pytest.approx(0.3)
+    with pytest.raises(ValueError, match="no frames"):
+        tracking_error(REFERENCE, later, 300)

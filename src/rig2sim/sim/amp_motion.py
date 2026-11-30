@@ -13,6 +13,9 @@ Changed from the stock loader:
 - INV-09: the loader takes the PhysicsProxySpec hash of the body it drives and refuses a file built
   for another. A ReferenceMotion carries its hash; the stock clip carries none and drives only the
   stock humanoid, which has no PhysicsProxySpec.
+- A ReferenceMotion's ending (core/motion.py): times drawn at random, for a reset or for the
+  discriminator's reference, come from the dance and the blend that ends it. The stand held after
+  the blend is reached from them, never drawn.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from rig2sim.core.motion import ENDING_BLEND_FRAMES
 from rig2sim.core.units import MOTION_LOADER_TO_XYZW
 
 
@@ -70,6 +74,12 @@ class MotionLoader:
         self.dt = 1.0 / data["fps"]
         self.num_frames = self.dof_positions.shape[0]
         self.duration = self.dt * (self.num_frames - 1)
+        ending = "dance_frames" in data.files
+        self.dance_frames = int(data["dance_frames"]) if ending else self.num_frames
+        self.dance_duration = self.dt * (self.dance_frames - 1)
+        """The clip time of the dance's last frame, where the ending's blend starts."""
+        self.start_duration = self.dance_duration + (ENDING_BLEND_FRAMES * self.dt if ending else 0)
+        """Times drawn at random stay under this: the dance and the blend that ends it."""
         print(
             f"Motion loaded ({motion_file}): duration: {self.duration} sec, "
             f"frames: {self.num_frames}"
@@ -212,7 +222,7 @@ class MotionLoader:
         Args:
             num_samples: Number of time samples to generate.
             duration: Maximum motion duration to sample.
-                If not defined samples will be within the range of the motion duration.
+                If not defined, samples are within the dance and the blend that ends it.
 
         Raises:
             AssertionError: If the specified duration is longer than the motion duration.
@@ -220,7 +230,7 @@ class MotionLoader:
         Returns:
             Time samples, between 0 and the specified/motion duration.
         """
-        duration = self.duration if duration is None else duration
+        duration = self.start_duration if duration is None else duration
         assert duration <= self.duration, (
             f"The specified duration ({duration}) is longer than the motion duration "
             f"({self.duration})"
@@ -238,7 +248,7 @@ class MotionLoader:
             times: Motion time used for sampling.
                 If not defined, motion data will be random sampled uniformly in time.
             duration: Maximum motion duration to sample.
-                If not defined, samples will be within the range of the motion duration.
+                If not defined, samples are within the dance and the blend that ends it.
                 If ``times`` is defined, this parameter is ignored.
 
         Returns:

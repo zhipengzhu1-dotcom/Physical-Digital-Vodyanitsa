@@ -24,12 +24,12 @@ class ProxyTrackingEnvCfg(ProxyDanceEnvCfg):
     """A reset places the body in the ReferenceMotion's pose, on the ground, where the reward
     wants it. The 0.15 m lift of the AMP task would start every episode with a root error."""
 
-    end_hold_s: float = 10.0
+    end_hold_s: float = 0.0
     """Past the clip's end the ReferenceMotion holds its last frame. In training an episode times
-    out this long into the hold: the evaluator's 10 s, so an env that starts at the clip's end
-    learns to stand in the last pose under pushes for as long as the evaluator asks. With 2 s a
-    full run kept 74.6% upright under pushes, and 64 of its 65 falls came in the hold (measured,
-    build/checks/d1-tracking/falls/)."""
+    out this long into that hold. The ReferenceMotion's own ending holds a two-foot stand for the
+    evaluator's 10 s (core/motion.py), so an episode ends with the clip. Before the ending, a 10 s
+    hold of the dance's last pose stood in for it: with 2 s a full run kept 74.6% upright under
+    pushes, and 64 of its 65 falls came in the hold (measured, build/checks/d1-tracking/falls/)."""
 
     def play_mode(self) -> None:
         super().play_mode()

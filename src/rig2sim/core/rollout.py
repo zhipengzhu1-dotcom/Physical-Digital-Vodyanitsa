@@ -191,29 +191,35 @@ class TrackingError(Frozen):
     """The angle between the two reference bodies' orientations, averaged over the frames."""
 
 
-def tracking_error(reference: Clip, rollout: Clip) -> TrackingError:
-    """The two name their DOFs in different orders: the ReferenceMotion in the stock clip's, a
-    Rollout in the articulation's."""
+def tracking_error(
+    reference: Clip, rollout: Clip, first: int = 0, stop: int | None = None
+) -> TrackingError:
+    """Over the frames from `first` to `stop`, or to the shorter clip's end; the frame it names
+    counts from `first`. The two name their DOFs in different orders: the ReferenceMotion in the
+    stock clip's, a Rollout in the articulation's."""
     if set(reference.dof_names) != set(rollout.dof_names) or reference.fps != rollout.fps:
         raise ValueError("the Rollout and the ReferenceMotion differ in DOFs or frame rate")
-    frames = min(reference.frames, rollout.frames)
+    end = min(reference.frames, rollout.frames, reference.frames if stop is None else stop)
+    if end <= first:
+        raise ValueError(f"no frames from {first} to {end}")
+    frames = end - first
     theirs = reference.body_names.index(REFERENCE_BODY)
     ours = rollout.body_names.index(REFERENCE_BODY)
     order = [rollout.dof_names.index(name) for name in reference.dof_names]
     joint = np.abs(
-        np.asarray(rollout.dof_positions[:frames])[:, order]
-        - np.asarray(reference.dof_positions[:frames])
+        np.asarray(rollout.dof_positions[first:end])[:, order]
+        - np.asarray(reference.dof_positions[first:end])
     ).mean(axis=1)
     offsets = (
-        np.asarray(rollout.body_positions[:frames])[:, ours]
-        - np.asarray(reference.body_positions[:frames])[:, theirs]
+        np.asarray(rollout.body_positions[first:end])[:, ours]
+        - np.asarray(reference.body_positions[first:end])[:, theirs]
     )
     drift = np.linalg.norm(offsets[:, :2], axis=1)
     turns = [
         g.rotation_angle(
             reference.body_rotations[frame][theirs], rollout.body_rotations[frame][ours]
         )
-        for frame in range(frames)
+        for frame in range(first, end)
     ]
     return TrackingError(
         frames=frames,

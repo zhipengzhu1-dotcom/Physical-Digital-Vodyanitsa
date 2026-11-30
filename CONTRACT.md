@@ -83,6 +83,7 @@ The `VisualRig` is a skinned mesh. Isaac Lab simulates articulated rigid bodies.
 - The task is the stock task with the `PhysicsProxy` and `ReferenceMotion` swapped in (see D1). Default 4096 envs unless M0 measured a better setting.
 - Domain randomisation: ground friction, `Link` mass, and root pushes as velocity perturbations of up to 0.5 m/s every 2 to 4 s.
 - **Done-when**: `uv run verify train` exits 0 under the VRAM and speed limits. The full run keeps at least 80% of 256 evaluation envs upright for 10 s under pushes. The `ExportedPolicy` reproduces the checkpoint's actions to within 1e-4 on recorded observations.
+- Changed on 2026-11-30 by the user: the evaluator judges the dance and the ending separately. The dance's 256 envs start at times spread over the dance, the ending's over its blend into the stand, and each segment is held to the 80% under pushes.
 
 ### M5. Bake and render
 - 10 s `Rollout` with pushes on, then `Bake`, then `SecondaryMotion` (see D3), then 300 frames at 30 fps.

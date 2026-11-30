@@ -1,4 +1,5 @@
-"""`verify evaluate`: the M4 measurement of one Policy, without and with pushes. For a task on the
+"""`verify evaluate`: the M4 measurement of one Policy, without and with pushes, over the
+ReferenceMotion's dance and, where it has one, its ending, each on its own. For a task on the
 PhysicsProxy it also records a 10 s Rollout, measures how much of the ReferenceMotion it covers,
 and renders it beside the ReferenceMotion's replay, both with the camera following the torso. Then
 it records a Rollout over the whole clip, without and with pushes, and measures how far each is
@@ -10,7 +11,13 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rig2sim.core.evaluation import Evaluation, judge_evaluation, upright_by_start
+from rig2sim.core.evaluation import (
+    SEGMENTS,
+    Evaluation,
+    Segment,
+    judge_evaluation,
+    upright_by_start,
+)
 from rig2sim.core.motion import Clip
 from rig2sim.core.proxy_spec import PhysicsProxySpec
 from rig2sim.core.rollout import (
@@ -60,48 +67,58 @@ def run_evaluate(*, task: str, checkpoint: Path) -> int:
     out_dir = BUILD_DIR / "evaluate" / task / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     out_dir.mkdir(parents=True)
     print(f"evaluating {checkpoint}; logs in {out_dir}", flush=True)
-    results: list[Evaluation] = []
-    for pushes in (False, True):
-        result = _measure(spec, checkpoint, pushes, out_dir, environment)
-        if result is None:
+    segments: tuple[Segment, ...] = (
+        SEGMENTS if proxy is not None and read_clip(MOTION_FILE)[0].dance_frames else ("dance",)
+    )
+    measured: dict[Segment, tuple[Evaluation, Evaluation]] = {}
+    for segment in segments:
+        calm = _measure(spec, checkpoint, False, segment, out_dir, environment)
+        pushed = _measure(spec, checkpoint, True, segment, out_dir, environment)
+        if calm is None or pushed is None:
             return 1
-        results.append(result)
+        measured[segment] = (calm, pushed)
 
     print(f"\n== verify evaluate --task {task} ==")
     print(f"Checkpoint     {checkpoint}")
-    print(f"Initial states {results[0].initial_state_rule}")
-    print(f"Upright        {results[0].upright_rule}")
-    for result in results:
-        condition = (
-            f"with pushes ({result.pushes_applied} applied)" if result.pushes else "without pushes"
-        )
+    first = measured["dance"][0]
+    print(f"Initial states {first.initial_state_rule}")
+    print(f"Upright        {first.upright_rule}")
+    print(f"Torque         {first.torque_rule}")
+    print(f"At a limit     {first.limit_rule}")
+    for segment, (calm, pushed) in measured.items():
+        print(f"-- {segment}")
+        for result in (calm, pushed):
+            condition = (
+                f"with pushes ({result.pushes_applied} applied)"
+                if result.pushes
+                else "without pushes"
+            )
+            print(
+                f"{result.upright_envs} of {result.envs} envs upright for {result.seconds:g} s "
+                f"{condition}: {result.upright_fraction:.1%}; by start time, the {segment}'s "
+                f"first, middle and last third: "
+                f"{', '.join(f'{share:.0%}' for share in upright_by_start(result))}"
+            )
         print(
-            f"{result.upright_envs} of {result.envs} envs upright for {result.seconds:g} s "
-            f"{condition}: {result.upright_fraction:.1%}; by start time, the clip's first, middle "
-            f"and last third: {', '.join(f'{share:.0%}' for share in upright_by_start(result))}"
+            f"{'Joint':<18}{'peak N m':>10}{'RMS N m':>9}{'at pos':>8}{'at eff':>8}"
+            f"{'| pushes: peak':>15}{'RMS':>8}{'at pos':>8}{'at eff':>8}"
         )
-    print(f"Torque         {results[0].torque_rule}")
-    print(f"At a limit     {results[0].limit_rule}")
-    calm, pushed = results
-    print(
-        f"{'Joint':<18}{'peak N m':>10}{'RMS N m':>9}{'at pos':>8}{'at eff':>8}"
-        f"{'| pushes: peak':>15}{'RMS':>8}{'at pos':>8}{'at eff':>8}"
-    )
-    for joint in calm.torque_peak_n_m:
-        print(
-            f"{joint:<18}{calm.torque_peak_n_m[joint]:>10.1f}{calm.torque_rms_n_m[joint]:>9.1f}"
-            f"{calm.at_position_limit_share[joint]:>8.1%}{calm.at_effort_limit_share[joint]:>8.1%}"
-            f"{pushed.torque_peak_n_m[joint]:>15.1f}{pushed.torque_rms_n_m[joint]:>8.1f}"
-            f"{pushed.at_position_limit_share[joint]:>8.1%}"
-            f"{pushed.at_effort_limit_share[joint]:>8.1%}"
-        )
+        for joint in calm.torque_peak_n_m:
+            print(
+                f"{joint:<18}{calm.torque_peak_n_m[joint]:>10.1f}"
+                f"{calm.torque_rms_n_m[joint]:>9.1f}{calm.at_position_limit_share[joint]:>8.1%}"
+                f"{calm.at_effort_limit_share[joint]:>8.1%}"
+                f"{pushed.torque_peak_n_m[joint]:>15.1f}{pushed.torque_rms_n_m[joint]:>8.1f}"
+                f"{pushed.at_position_limit_share[joint]:>8.1%}"
+                f"{pushed.at_effort_limit_share[joint]:>8.1%}"
+            )
     if proxy is not None and not (
         _rollout(spec, proxy, checkpoint, out_dir, environment)
         and _tracking(spec, proxy, checkpoint, out_dir, environment)
     ):
         return 1
     print(f"Results        {out_dir.relative_to(REPO_ROOT).as_posix()}")
-    failures = judge_evaluation(pushed)
+    failures = [failure for _, pushed in measured.values() for failure in judge_evaluation(pushed)]
     for failure in failures:
         print(f"FAIL: {failure}")
     print("FAIL" if failures else "PASS")
@@ -118,10 +135,15 @@ def policy_spec_hash(checkpoint: Path) -> str | None:
 
 
 def _measure(
-    spec: Task, checkpoint: Path, pushes: bool, out_dir: Path, environment: dict[str, str]
+    spec: Task,
+    checkpoint: Path,
+    pushes: bool,
+    segment: Segment,
+    out_dir: Path,
+    environment: dict[str, str],
 ) -> Evaluation | None:
-    """One condition in its own Isaac Lab process."""
-    name = "pushes" if pushes else "no-pushes"
+    """One condition over one segment in its own Isaac Lab process."""
+    name = f"{segment}-{'pushes' if pushes else 'no-pushes'}"
     result_file = out_dir / f"{name}.json"
     measured = run_logged(
         [
@@ -131,6 +153,7 @@ def _measure(
             *("--algorithm", spec.algorithm),
             *("--checkpoint", str(checkpoint.resolve())),
             *(["--pushes"] if pushes else []),
+            *("--segment", segment),
             *("--out", str(result_file)),
         ],
         cwd=out_dir,
@@ -232,6 +255,10 @@ def _tracking(
     and with pushes (D1)."""
     reference, _ = read_clip(MOTION_FILE)
     seconds = (reference.frames - 1) / reference.fps
+    dance = reference.dance_frames or reference.frames
+    parts = {"dance": (0, dance), "ending": (dance, reference.frames)}
+    if dance == reference.frames:
+        del parts["ending"]
     errors: dict[str, TrackingError] = {}
     for name, pushes in (("without pushes", []), ("with pushes", ["--pushes"])):
         rollout = _record(
@@ -245,7 +272,8 @@ def _tracking(
         )
         if rollout is None:
             return False
-        errors[name] = tracking_error(reference, rollout)
+        for part, (first, stop) in parts.items():
+            errors[f"{name}, {part}"] = tracking_error(reference, rollout, first, stop)
     (out_dir / "tracking.json").write_text(
         "{"
         + ",\n".join(f'"{name}": {entry.model_dump_json()}' for name, entry in errors.items())

@@ -1,8 +1,12 @@
 """The M4 measurement: the share of 256 envs a Policy keeps upright for 10 s, with and without
-pushes. The rules below are fixed, so two Policies measured at different times compare."""
+pushes. The rules below are fixed, so two Policies measured at different times compare.
+
+A ReferenceMotion is a dance and its ending (core/motion.py), and each is measured on its own
+(user, 2026-11-30): the dance from start times over the dance, the ending from start times over
+its blend into the stand. A clip with no ending, the stock one, is all dance."""
 
 import math
-from typing import Final, Self
+from typing import Final, Literal, Self
 
 from pydantic import NonNegativeInt, PositiveFloat, PositiveInt, model_validator
 
@@ -21,10 +25,15 @@ PUSH_INTERVAL_S: Final = (2.0, 4.0)
 """Each env's first push comes after a time drawn uniformly from this range, and each next
 push after a new draw from it (CONTRACT.md M4: every 2 to 4 s)."""
 
+Segment = Literal["dance", "ending"]
+SEGMENTS: Final[tuple[Segment, ...]] = ("dance", "ending")
 INITIAL_STATE_RULE: Final = (
-    "Env i of N starts from the task's ReferenceMotion at time i*T/N, where T is the motion's "
-    "length, in the pose and velocities the task's own reset takes from that time, standing on "
-    "the ground: the 0.15 m the task lifts the body by at a reset in training is left out."
+    "Env i of N starts from the task's ReferenceMotion at a time drawn from the segment measured: "
+    "for the dance i*D/N, where D is the time of the dance's last frame; for the ending D + i*B/N, "
+    "where B is the length of the blend into the stand, so every env's window ends inside the held "
+    "stand. It starts in the pose and velocities the task's own reset takes from that time, "
+    "standing on the ground: the 0.15 m the task lifts the body by at a reset in training is left "
+    "out."
 )
 UPRIGHT_RULE: Final = (
     "An env counts as upright when the task's reference body stays at or above the task's "
@@ -54,6 +63,8 @@ class Evaluation(Frozen):
     task_id: str
     checkpoint: str
     pushes: bool
+    segment: Segment = "dance"
+    """Measurements made before the ending existed started over the whole clip, all dance."""
     envs: PositiveInt
     seconds: PositiveFloat
     control_steps: PositiveInt
@@ -93,20 +104,20 @@ class Evaluation(Frozen):
 
 def judge_evaluation(pushed: Evaluation) -> list[str]:
     """CONTRACT.md M4 Done-when: a Policy keeps MIN_UPRIGHT_UNDER_PUSHES of the envs upright for
-    the whole measurement under pushes."""
+    the whole measurement under pushes, in each segment."""
     if not pushed.pushes:
         raise ValueError("M4 judges the measurement with pushes")
     if pushed.upright_fraction >= MIN_UPRIGHT_UNDER_PUSHES:
         return []
     return [
-        f"{pushed.upright_envs} of {pushed.envs} envs upright under pushes, "
+        f"{pushed.segment}: {pushed.upright_envs} of {pushed.envs} envs upright under pushes, "
         f"{pushed.upright_fraction:.1%}, is under {MIN_UPRIGHT_UNDER_PUSHES:.0%}"
     ]
 
 
 def upright_by_start(result: Evaluation, parts: int = 3) -> tuple[float, ...]:
-    """The upright share of the envs in each equal part of the start times, earliest first: env i
-    of N starts at i*T/N (INITIAL_STATE_RULE)."""
+    """The upright share of the envs in each equal part of the start times, earliest first: the
+    start times are evenly spaced over the segment (INITIAL_STATE_RULE)."""
     size = result.envs / parts
     shares: list[float] = []
     for part in range(parts):
