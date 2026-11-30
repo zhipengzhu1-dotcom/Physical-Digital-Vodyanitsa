@@ -55,6 +55,12 @@ def clip(frames: list[int], offset: g.Vector = (0.0, 0.0, 0.0), heading: float =
 REFERENCE = clip(list(range(FRAMES)))
 
 
+def played(frames: int, offset: g.Vector = (0.0, 0.0, 0.0), heading: float = 0.0) -> Clip:
+    """A Rollout of the clip from its start for `frames` control steps: each frame is the state
+    after a step, so the first is the clip's frame 1."""
+    return clip(list(range(1, frames + 1)), offset, heading)
+
+
 def test_a_rollout_that_plays_the_clip_moves_through_it() -> None:
     measured = coverage(REFERENCE, clip(list(range(300))), COVERAGE_DISTANCE_M)
     assert measured.covered_share == pytest.approx(300 / FRAMES, abs=0.02)
@@ -129,7 +135,7 @@ def test_a_rollout_record_holds_only_the_env_the_rule_chooses() -> None:
 
 
 def test_tracking_error_is_zero_for_the_clip_itself() -> None:
-    measured = tracking_error(REFERENCE, clip(list(range(300))))
+    measured = tracking_error(REFERENCE, played(300))
 
     assert measured.frames == 300
     assert measured.mean_joint_error_rad == 0.0
@@ -137,11 +143,19 @@ def test_tracking_error_is_zero_for_the_clip_itself() -> None:
     assert measured.mean_root_turn_rad == 0.0
 
 
+def test_a_rollout_a_step_behind_the_clip_drifts_by_that_step() -> None:
+    """A Rollout that held the clip's frames at its own frame numbers, its first the clip's
+    start, would trail the clip by one step: here the torso's 0.01 m per frame."""
+    behind = tracking_error(REFERENCE, clip(list(range(300))))
+
+    assert behind.mean_root_drift_m == pytest.approx(0.01)
+
+
 def test_tracking_error_measures_drift_turn_and_joint_error_frame_by_frame() -> None:
     """A Rollout standing 0.3 m to the side, turned 0.5 rad, with its one DOF 0.2 rad off, and
     lifted: the lift is not drift, which is horizontal."""
-    moved = clip(list(range(300)), offset=(0.0, 0.3, 0.5), heading=0.0)
-    turned = clip(list(range(300)), heading=0.5)
+    moved = played(300, offset=(0.0, 0.3, 0.5), heading=0.0)
+    turned = played(300, heading=0.5)
     bent = dataclasses.replace(moved, dof_positions=tuple((0.2,) for _ in range(300)))
 
     assert tracking_error(REFERENCE, moved).mean_root_drift_m == pytest.approx(0.3)
@@ -153,7 +167,7 @@ def test_tracking_error_measures_drift_turn_and_joint_error_frame_by_frame() -> 
 
 def test_a_rollout_out_of_step_with_the_clip_drifts_from_it() -> None:
     """The clip played from frame 100 holds every pose of the clip and none at its time."""
-    late = tracking_error(REFERENCE, clip(list(range(100, 400))))
+    late = tracking_error(REFERENCE, clip(list(range(101, 401))))
 
     assert late.mean_root_drift_m == pytest.approx(1.0)
     assert late.mean_joint_error_rad == 0.0
@@ -176,14 +190,14 @@ def test_tracking_error_over_a_part_of_the_clip_measures_that_part_alone() -> No
     drift over the frames before 200, and its largest drift's frame counts from 200."""
     rows = tuple(
         tuple(g.add(p, (0.0, 0.3, 0.0)) if frame >= 250 else p for p in row)
-        for frame, row in enumerate(REFERENCE.body_positions[:300])
-    )
-    later = dataclasses.replace(clip(list(range(300))), body_positions=rows)
+        for frame, row in enumerate(REFERENCE.body_positions[:301])
+    )[1:]
+    later = dataclasses.replace(played(300), body_positions=rows)
 
     before = tracking_error(REFERENCE, later, 0, 200)
     after = tracking_error(REFERENCE, later, 200)
-    assert (before.frames, before.largest_root_drift_m) == (200, 0.0)
-    assert (after.frames, after.largest_root_drift_frame) == (100, 50)
+    assert (before.frames, before.largest_root_drift_m) == (199, 0.0)
+    assert (after.frames, after.largest_root_drift_frame) == (101, 50)
     assert after.final_root_drift_m == pytest.approx(0.3)
     with pytest.raises(ValueError, match="no frames"):
-        tracking_error(REFERENCE, later, 300)
+        tracking_error(REFERENCE, later, 301)

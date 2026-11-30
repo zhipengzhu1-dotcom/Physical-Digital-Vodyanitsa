@@ -194,32 +194,35 @@ class TrackingError(Frozen):
 def tracking_error(
     reference: Clip, rollout: Clip, first: int = 0, stop: int | None = None
 ) -> TrackingError:
-    """Over the frames from `first` to `stop`, or to the shorter clip's end; the frame it names
-    counts from `first`. The two name their DOFs in different orders: the ReferenceMotion in the
-    stock clip's, a Rollout in the articulation's."""
+    """Over the ReferenceMotion's frames from `first` to `stop`, or to the shorter clip's end;
+    the frame it names counts from `first`. A Rollout records the state after each control step,
+    so its frame k is the clip's frame k + 1, and the clip's first frame, where it starts, has none.
+    The two name their DOFs in different orders: the ReferenceMotion in the stock clip's, a
+    Rollout in the articulation's."""
     if set(reference.dof_names) != set(rollout.dof_names) or reference.fps != rollout.fps:
         raise ValueError("the Rollout and the ReferenceMotion differ in DOFs or frame rate")
-    end = min(reference.frames, rollout.frames, reference.frames if stop is None else stop)
-    if end <= first:
+    start = max(first, 1)
+    end = min(reference.frames, rollout.frames + 1, reference.frames if stop is None else stop)
+    if end <= start:
         raise ValueError(f"no frames from {first} to {end}")
-    frames = end - first
+    frames = end - start
     theirs = reference.body_names.index(REFERENCE_BODY)
     ours = rollout.body_names.index(REFERENCE_BODY)
     order = [rollout.dof_names.index(name) for name in reference.dof_names]
     joint = np.abs(
-        np.asarray(rollout.dof_positions[first:end])[:, order]
-        - np.asarray(reference.dof_positions[first:end])
+        np.asarray(rollout.dof_positions[start - 1 : end - 1])[:, order]
+        - np.asarray(reference.dof_positions[start:end])
     ).mean(axis=1)
     offsets = (
-        np.asarray(rollout.body_positions[first:end])[:, ours]
-        - np.asarray(reference.body_positions[first:end])[:, theirs]
+        np.asarray(rollout.body_positions[start - 1 : end - 1])[:, ours]
+        - np.asarray(reference.body_positions[start:end])[:, theirs]
     )
     drift = np.linalg.norm(offsets[:, :2], axis=1)
     turns = [
         g.rotation_angle(
-            reference.body_rotations[frame][theirs], rollout.body_rotations[frame][ours]
+            reference.body_rotations[frame][theirs], rollout.body_rotations[frame - 1][ours]
         )
-        for frame in range(first, end)
+        for frame in range(start, end)
     ]
     return TrackingError(
         frames=frames,
@@ -227,7 +230,7 @@ def tracking_error(
         worst_frame_joint_error_rad=float(joint.max()),
         mean_root_drift_m=float(drift.mean()),
         largest_root_drift_m=float(drift.max()),
-        largest_root_drift_frame=int(drift.argmax()),
+        largest_root_drift_frame=start - first + int(drift.argmax()),
         final_root_drift_m=float(drift[-1]),
         mean_root_turn_rad=float(np.mean(turns)),
     )
