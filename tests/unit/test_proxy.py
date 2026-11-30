@@ -2,6 +2,9 @@
 directions. Static-validation tests use the synthetic VisualRig (C2)."""
 
 import math
+import os
+import subprocess
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -31,7 +34,7 @@ from rig2sim.core.proxy_spec import (
     rest_poses,
 )
 from rig2sim.core.skeleton import Bone
-from rig2sim.verify.repo import CONFIG
+from rig2sim.verify.repo import CONFIG, REPO_ROOT
 
 PROXY = load_config(CONFIG).proxy
 STOCK_LINKS = [
@@ -407,3 +410,26 @@ def test_the_centre_of_mass_height_is_measured_from_the_lowest_collider_point() 
 def _height(spec: PhysicsProxySpec) -> float:
     bounds = [collider_bounds(placed(link)) for link in spec.links]
     return max(high[2] for _, high in bounds) - min(low[2] for low, _ in bounds)
+
+
+def test_the_spec_hash_does_not_depend_on_string_hashing() -> None:
+    """Python orders a set of strings by a hash it seeds anew in each process. Summed in set order,
+    the moved inertias changed in their last bits, and the spec hash with them, from one verify
+    run to the next (build/checks/m35-close/verify-sim-seed*.log)."""
+    script = (
+        "import sys; sys.path.insert(0, 'tests/unit')\n"
+        "from test_proxy import build\n"
+        "print(build()[0].spec_hash())\n"
+    )
+    hashes = {
+        subprocess.run(
+            [sys.executable, "-c", script],
+            env=os.environ | {"PYTHONHASHSEED": str(seed)},
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        for seed in (1, 2, 3)
+    }
+    assert len(hashes) == 1, hashes

@@ -420,8 +420,9 @@ def moved_inertias(spec: PhysicsProxySpec) -> dict[str, float]:
             # Every Link frame has the world axes at the zero pose, so the axis is the world's.
             axis = dof.axis
             total = 0.0
-            for name in turned:
-                body = spec.link(name)
+            # In Link order: a set's order changes with each process's string hashing, and so
+            # would the last bits of the sum, and the spec hash with them.
+            for body in (body for body in spec.links if body.name in turned):
                 matrix = body.inertia.matrix()
                 offset = g.sub(g.add(body.origin, body.center_of_mass), link.origin)
                 total += sum(axis[i] * matrix[i][j] * axis[j] for i in range(3) for j in range(3))

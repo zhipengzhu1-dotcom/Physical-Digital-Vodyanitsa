@@ -108,7 +108,7 @@ def main() -> None:
 def _articulation(args: argparse.Namespace, spec: PhysicsProxySpec | None) -> tuple[object, str]:
     from isaaclab.utils import replace
     from isaaclab_assets import HUMANOID_28_CFG
-    from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxCollisionCfg
+    from isaaclab_physx.sim.schemas import PhysxArticulationCfg
 
     from rig2sim.sim.proxy_asset import proxy_articulation_cfg
     from rig2sim.sim.stock_body import STOCK_BODY_CFG
@@ -130,12 +130,22 @@ def _articulation(args: argparse.Namespace, spec: PhysicsProxySpec | None) -> tu
                 for props in spawn.articulation_props
             ],
         )
-    if args.contact_offset is not None:
-        spawn = replace(
-            spawn,
-            collision_props=PhysxCollisionCfg(contact_offset=args.contact_offset, rest_offset=0.0),
-        )
     return replace(cfg, spawn=spawn, prim_path="/World/envs/env_.*/Robot"), name
+
+
+def _set_offsets(robot: object, contact_offset: float) -> None:
+    """Every Collider's contact offset, and a rest offset of 0 as the PhysicsProxy's spawn sets,
+    through PhysX's view. A spawn setting does not reach the stock humanoid's instanced Colliders:
+    asked for 5 cm, they kept their 5.45 mm (build/sim/20261130T052803Z/stock-Drop.json)."""
+    import torch
+    import warp as wp
+
+    view = robot.root_view  # pyright: ignore[reportAttributeAccessIssue]
+    contact = wp.to_torch(view.get_contact_offsets())
+    rest = wp.to_torch(view.get_rest_offsets())
+    envs = wp.from_torch(torch.arange(contact.shape[0], dtype=torch.int32), dtype=wp.int32)
+    view.set_contact_offsets(wp.from_torch(torch.full_like(contact, contact_offset)), envs)
+    view.set_rest_offsets(wp.from_torch(torch.zeros_like(rest)), envs)
 
 
 def run_phase(
@@ -183,6 +193,8 @@ def run_phase(
     scene = instantiate(SceneCfg(num_envs=args.envs, env_spacing=3.0))
     sim.reset()
     robot = scene["robot"]
+    if args.contact_offset is not None:
+        _set_offsets(robot, args.contact_offset)
     device = robot.data.joint_pos.torch.device
     count = scene.num_envs
 
