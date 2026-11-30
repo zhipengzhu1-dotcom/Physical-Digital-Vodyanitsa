@@ -19,3 +19,7 @@ __pycache__/
 .ruff_cache/
 .import_linter_cache/
 .hypothesis/
+
+# Local look-development and style hand-off work, kept out of the repo (user, 2026-11-30).
+/experiments/
+/style-handoff/
