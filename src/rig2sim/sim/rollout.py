@@ -1,16 +1,16 @@
 """Record a Rollout: run a Policy on ROLLOUT_CANDIDATE_ENVS envs from the start of the task's
-ReferenceMotion for ROLLOUT_SECONDS on the nominal body, with or without pushes, and keep the env
-that core/rollout.py ENV_CHOICE_RULE chooses. Pushes follow the evaluator's law and seed
-(core/evaluation.py). Every Link's pose and velocity and every DOF's position and velocity at each
-control step go into a MotionLoader .npz, the ReferenceMotion's own form, with the task's
-PhysicsProxySpec hash (INV-09). The .npz also holds the rest frame: the Link poses PhysX gives for
-the default joint positions at the default root pose. A RolloutRecord beside it says how the env
-was chosen.
+ReferenceMotion for ROLLOUT_SECONDS, or `--seconds`, on the nominal body, with or without
+pushes, and keep the env that core/rollout.py ENV_CHOICE_RULE chooses. Pushes follow the
+evaluator's law and seed (core/evaluation.py). Every Link's pose and velocity and every DOF's
+position and velocity at each control step go into a MotionLoader .npz, the ReferenceMotion's
+own form, with the task's PhysicsProxySpec hash (INV-09). The .npz also holds the rest frame:
+the Link poses PhysX gives for the default joint positions at the default root pose. A
+RolloutRecord beside it says how the env was chosen.
 
 Runs inside Isaac Lab:
 
     python -m rig2sim.sim.rollout --task <gym id> --algorithm AMP --checkpoint <agent.pt> \
-        [--pushes] --out <rollout.npz> --record <rollout.json>
+        [--pushes] [--seconds <s>] --out <rollout.npz> --record <rollout.json>
 """
 
 import argparse
@@ -48,6 +48,24 @@ def main() -> None:
     parser.add_argument("--algorithm", required=True, help="skrl algorithm, for example AMP.")
     parser.add_argument("--checkpoint", type=Path, required=True, help="skrl agent checkpoint.")
     parser.add_argument("--pushes", action="store_true", help="Push the root Link at intervals.")
+    parser.add_argument(
+        "--seconds",
+        type=float,
+        default=ROLLOUT_SECONDS,
+        help="How long to record. The ReferenceMotion's length measures tracking over the clip.",
+    )
+    parser.add_argument(
+        "--or-a-fall",
+        action="store_true",
+        help="When no candidate env stays upright, keep the one that stayed upright longest, "
+        "the lowest index among equals, and write no RolloutRecord: a fall to look at.",
+    )
+    parser.add_argument(
+        "--a-fall",
+        action="store_true",
+        help="Keep a fall whenever a candidate env falls: of the envs that fell, the one that "
+        "stayed upright longest. No RolloutRecord is written for it.",
+    )
     parser.add_argument("--out", type=Path, required=True, help="The Rollout's .npz.")
     parser.add_argument("--record", type=Path, required=True, help="The RolloutRecord's .json.")
     add_launcher_args(parser)
@@ -87,7 +105,7 @@ def main() -> None:
     env_cfg.scene.num_envs = ROLLOUT_CANDIDATE_ENVS
     env_cfg.seed = EVALUATION_SEED
     env_cfg.early_termination = False
-    env_cfg.episode_length_s = 2 * ROLLOUT_SECONDS
+    env_cfg.episode_length_s = 2 * args.seconds
     env_cfg.reset_lift_m = 0.0
     agent_cfg["trainer"]["close_environment_at_exit"] = False
     agent_cfg["agent"]["experiment"]["write_interval"] = 0
@@ -112,11 +130,12 @@ def main() -> None:
 
         observations, _ = env.reset()
         states = env.state()
-        steps = round(ROLLOUT_SECONDS / task.step_dt)
+        steps = round(args.seconds / task.step_dt)
         count = task.num_envs
         origins = task.scene.env_origins
         upright = torch.ones(count, dtype=torch.bool, device=task.device)
         reset = torch.zeros(count, dtype=torch.bool, device=task.device)
+        upright_steps = torch.zeros(count, dtype=torch.long, device=task.device)
         next_push = uniform(PUSH_INTERVAL_S, count)
         pushes: list[list[Push]] = [[] for _ in range(count)]
         frames: dict[str, list[np.ndarray]] = {name: [] for name in FIELDS}
@@ -141,6 +160,7 @@ def main() -> None:
                 data = robot.data
                 height = data.body_pos_w.torch[:, task.ref_body_index, 2]
                 upright &= height >= env_cfg.termination_height
+                upright_steps += upright
                 frames["dof_positions"].append(data.joint_pos.torch.cpu().numpy())
                 frames["dof_velocities"].append(data.joint_vel.torch.cpu().numpy())
                 frames["body_positions"].append(
@@ -154,8 +174,16 @@ def main() -> None:
             raise SystemExit(f"{int(reset.sum())} envs reset during the Rollout")
         totals = [sum(entry.speed_m_s for entry in env_pushes) for env_pushes in pushes]
         chosen = choose_env(upright.tolist(), totals)
-        if chosen is None:
+        fell = chosen is None or (args.a_fall and not bool(upright.all()))
+        if chosen is None and not (args.or_a_fall or args.a_fall):
             raise SystemExit(f"none of the {count} candidate envs stayed upright")
+        if fell:
+            chosen = int(upright_steps.masked_fill(upright, -1).argmax())
+            print(
+                f"[rollout] FELL: {int(upright.sum())} of the {count} candidate envs stayed "
+                f"upright; env {chosen} stayed upright longest of those that fell, "
+                f"{int(upright_steps[chosen])} of {steps} steps"
+            )
 
         rest_pose = robot.data.default_root_pose.torch.clone()
         rest_pose[:, :3] += origins
@@ -182,6 +210,9 @@ def main() -> None:
                 body_names=np.array(robot.data.body_names),
                 spec_hash=np.array(env_cfg.spec_hash),
             )
+        if fell:
+            env.close()
+            return
         record = RolloutRecord(
             task_id=args.task,
             checkpoint=str(args.checkpoint),

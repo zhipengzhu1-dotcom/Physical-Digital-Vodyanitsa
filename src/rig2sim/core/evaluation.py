@@ -60,6 +60,9 @@ class Evaluation(Frozen):
     reference_body: str
     termination_height_m: PositiveFloat
     upright_envs: NonNegativeInt
+    fell_at_step: tuple[int | None, ...]
+    """Per env, in the order of their start times: the control step at which it first counted as
+    fallen, or None if it stayed upright."""
     pushes_applied: NonNegativeInt
     initial_state_rule: str
     upright_rule: str
@@ -74,6 +77,11 @@ class Evaluation(Frozen):
     def _counts_fit(self) -> Self:
         if self.upright_envs > self.envs:
             raise ValueError(f"{self.upright_envs} upright envs out of {self.envs}")
+        if (
+            len(self.fell_at_step) != self.envs
+            or self.fell_at_step.count(None) != self.upright_envs
+        ):
+            raise ValueError("the per-env falls do not add up to the upright count")
         if not self.pushes and self.pushes_applied:
             raise ValueError("pushes were applied in a measurement without pushes")
         return self
@@ -94,3 +102,14 @@ def judge_evaluation(pushed: Evaluation) -> list[str]:
         f"{pushed.upright_envs} of {pushed.envs} envs upright under pushes, "
         f"{pushed.upright_fraction:.1%}, is under {MIN_UPRIGHT_UNDER_PUSHES:.0%}"
     ]
+
+
+def upright_by_start(result: Evaluation, parts: int = 3) -> tuple[float, ...]:
+    """The upright share of the envs in each equal part of the start times, earliest first: env i
+    of N starts at i*T/N (INITIAL_STATE_RULE)."""
+    size = result.envs / parts
+    shares: list[float] = []
+    for part in range(parts):
+        chosen = result.fell_at_step[round(part * size) : round((part + 1) * size)]
+        shares.append(chosen.count(None) / len(chosen))
+    return tuple(shares)

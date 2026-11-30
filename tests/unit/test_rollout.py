@@ -1,5 +1,6 @@
 """How much of a ReferenceMotion a Rollout covers, on a synthetic clip whose pose never repeats."""
 
+import dataclasses
 import math
 
 import pytest
@@ -14,6 +15,7 @@ from rig2sim.core.rollout import (
     RolloutRecord,
     choose_env,
     coverage,
+    tracking_error,
 )
 
 FRAMES = 451
@@ -124,3 +126,46 @@ def test_a_rollout_record_holds_only_the_env_the_rule_chooses() -> None:
     assert RolloutRecord.model_validate(record(2)).chosen_env == 2
     with pytest.raises(ValidationError, match="not the one the rule chooses"):
         RolloutRecord.model_validate(record(1))
+
+
+def test_tracking_error_is_zero_for_the_clip_itself() -> None:
+    measured = tracking_error(REFERENCE, clip(list(range(300))))
+
+    assert measured.frames == 300
+    assert measured.mean_joint_error_rad == 0.0
+    assert measured.largest_root_drift_m == 0.0
+    assert measured.mean_root_turn_rad == 0.0
+
+
+def test_tracking_error_measures_drift_turn_and_joint_error_frame_by_frame() -> None:
+    """A Rollout standing 0.3 m to the side, turned 0.5 rad, with its one DOF 0.2 rad off, and
+    lifted: the lift is not drift, which is horizontal."""
+    moved = clip(list(range(300)), offset=(0.0, 0.3, 0.5), heading=0.0)
+    turned = clip(list(range(300)), heading=0.5)
+    bent = dataclasses.replace(moved, dof_positions=tuple((0.2,) for _ in range(300)))
+
+    assert tracking_error(REFERENCE, moved).mean_root_drift_m == pytest.approx(0.3)
+    assert tracking_error(REFERENCE, moved).final_root_drift_m == pytest.approx(0.3)
+    assert tracking_error(REFERENCE, turned).mean_root_turn_rad == pytest.approx(0.5)
+    assert tracking_error(REFERENCE, bent).mean_joint_error_rad == pytest.approx(0.2)
+    assert tracking_error(REFERENCE, bent).worst_frame_joint_error_rad == pytest.approx(0.2)
+
+
+def test_a_rollout_out_of_step_with_the_clip_drifts_from_it() -> None:
+    """The clip played from frame 100 holds every pose of the clip and none at its time."""
+    late = tracking_error(REFERENCE, clip(list(range(100, 400))))
+
+    assert late.mean_root_drift_m == pytest.approx(1.0)
+    assert late.mean_joint_error_rad == 0.0
+
+
+def test_tracking_error_matches_dofs_by_name() -> None:
+    """A Rollout lists its DOFs in the articulation's order, not the ReferenceMotion's."""
+    reference = dataclasses.replace(
+        clip([0, 1]), dof_names=("knee", "elbow"), dof_positions=((0.1, 0.7), (0.1, 0.7))
+    )
+    rollout = dataclasses.replace(
+        clip([0, 1]), dof_names=("elbow", "knee"), dof_positions=((0.7, 0.1), (0.7, 0.1))
+    )
+
+    assert tracking_error(reference, rollout).mean_joint_error_rad == pytest.approx(0.0)

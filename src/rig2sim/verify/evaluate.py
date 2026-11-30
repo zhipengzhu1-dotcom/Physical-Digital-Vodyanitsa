@@ -1,15 +1,26 @@
 """`verify evaluate`: the M4 measurement of one Policy, without and with pushes. For a task on the
 PhysicsProxy it also records a 10 s Rollout, measures how much of the ReferenceMotion it covers,
-and renders it beside the ReferenceMotion's replay, both with the camera following the torso."""
+and renders it beside the ReferenceMotion's replay, both with the camera following the torso. Then
+it records a Rollout over the whole clip, without and with pushes, and measures how far each is
+from the ReferenceMotion frame by frame (D1)."""
 
+import math
 import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rig2sim.core.evaluation import Evaluation, judge_evaluation
+from rig2sim.core.evaluation import Evaluation, judge_evaluation, upright_by_start
+from rig2sim.core.motion import Clip
 from rig2sim.core.proxy_spec import PhysicsProxySpec
-from rig2sim.core.rollout import COVERAGE_DISTANCE_M, REPORTED_DISTANCES_M, Coverage, coverage
+from rig2sim.core.rollout import (
+    COVERAGE_DISTANCE_M,
+    REPORTED_DISTANCES_M,
+    Coverage,
+    TrackingError,
+    coverage,
+    tracking_error,
+)
 from rig2sim.verify.host import check_stack_pin
 from rig2sim.verify.motion import MOTION_FILE, REPLAY_FILE, read_clip, render_replay
 from rig2sim.verify.process import run_logged
@@ -66,7 +77,8 @@ def run_evaluate(*, task: str, checkpoint: Path) -> int:
         )
         print(
             f"{result.upright_envs} of {result.envs} envs upright for {result.seconds:g} s "
-            f"{condition}: {result.upright_fraction:.1%}"
+            f"{condition}: {result.upright_fraction:.1%}; by start time, the clip's first, middle "
+            f"and last third: {', '.join(f'{share:.0%}' for share in upright_by_start(result))}"
         )
     print(f"Torque         {results[0].torque_rule}")
     print(f"At a limit     {results[0].limit_rule}")
@@ -83,7 +95,10 @@ def run_evaluate(*, task: str, checkpoint: Path) -> int:
             f"{pushed.at_position_limit_share[joint]:>8.1%}"
             f"{pushed.at_effort_limit_share[joint]:>8.1%}"
         )
-    if proxy is not None and not _rollout(spec, proxy, checkpoint, out_dir, environment):
+    if proxy is not None and not (
+        _rollout(spec, proxy, checkpoint, out_dir, environment)
+        and _tracking(spec, proxy, checkpoint, out_dir, environment)
+    ):
         return 1
     print(f"Results        {out_dir.relative_to(REPO_ROOT).as_posix()}")
     failures = judge_evaluation(pushed)
@@ -135,28 +150,9 @@ def _rollout(
     environment: dict[str, str],
 ) -> bool:
     """Record the Rollout, measure its coverage of the ReferenceMotion, render the clip pair."""
-    rollout_file = out_dir / "rollout.npz"
-    recorded = run_logged(
-        [
-            sys.executable,
-            *("-m", "rig2sim.sim.rollout"),
-            *("--task", spec.gym_id),
-            *("--algorithm", spec.algorithm),
-            *("--checkpoint", str(checkpoint.resolve())),
-            *("--out", str(rollout_file)),
-            *("--record", str(out_dir / "rollout.json")),
-        ],
-        cwd=out_dir,
-        environment=environment,
-        log=out_dir / "rollout.log",
-    )
-    if not recorded or not rollout_file.exists():
-        print("FAIL: no Rollout was recorded")
-        return False
-    reference, reference_hash = read_clip(MOTION_FILE)
-    rollout, rollout_hash = read_clip(rollout_file)
-    if {reference_hash, rollout_hash} != {proxy.spec_hash()}:
-        print("FAIL: the Rollout and the ReferenceMotion name different PhysicsProxySpecs (INV-09)")
+    reference, _ = read_clip(MOTION_FILE)
+    rollout = _record(spec, proxy, checkpoint, out_dir, environment, "rollout", [])
+    if rollout is None:
         return False
     coverages = [coverage(reference, rollout, distance) for distance in REPORTED_DISTANCES_M]
     (out_dir / "coverage.json").write_text(
@@ -180,6 +176,95 @@ def _rollout(
     print(
         f"Clip pair      {pair.relative_to(REPO_ROOT).as_posix()} (Rollout left, reference right)"
     )
+    return True
+
+
+def _record(
+    spec: Task,
+    proxy: PhysicsProxySpec,
+    checkpoint: Path,
+    out_dir: Path,
+    environment: dict[str, str],
+    name: str,
+    options: list[str],
+) -> Clip | None:
+    """Record a Rollout as `name`.npz in its own Isaac Lab process and read it back. When no
+    candidate env stays upright it is the fall of the env that stood longest, and this says so."""
+    rollout_file = out_dir / f"{name}.npz"
+    recorded = run_logged(
+        [
+            sys.executable,
+            *("-m", "rig2sim.sim.rollout"),
+            *("--task", spec.gym_id),
+            *("--algorithm", spec.algorithm),
+            *("--checkpoint", str(checkpoint.resolve())),
+            *options,
+            "--or-a-fall",
+            *("--out", str(rollout_file)),
+            *("--record", str(out_dir / f"{name}.json")),
+        ],
+        cwd=out_dir,
+        environment=environment,
+        log=out_dir / f"{name}.log",
+    )
+    if not recorded or not rollout_file.exists():
+        print(f"FAIL: no Rollout was recorded ({name})")
+        return None
+    for line in (out_dir / f"{name}.log").read_text(encoding="utf-8").splitlines():
+        if line.startswith("[rollout] FELL"):
+            print(f"Rollout        {name}: {line.removeprefix('[rollout] ')}")
+    rollout, rollout_hash = read_clip(rollout_file)
+    _, reference_hash = read_clip(MOTION_FILE)
+    if {reference_hash, rollout_hash} != {proxy.spec_hash()}:
+        print("FAIL: the Rollout and the ReferenceMotion name different PhysicsProxySpecs (INV-09)")
+        return None
+    return rollout
+
+
+def _tracking(
+    spec: Task,
+    proxy: PhysicsProxySpec,
+    checkpoint: Path,
+    out_dir: Path,
+    environment: dict[str, str],
+) -> bool:
+    """How far a Rollout over the whole clip is from the ReferenceMotion frame by frame, without
+    and with pushes (D1)."""
+    reference, _ = read_clip(MOTION_FILE)
+    seconds = (reference.frames - 1) / reference.fps
+    errors: dict[str, TrackingError] = {}
+    for name, pushes in (("without pushes", []), ("with pushes", ["--pushes"])):
+        rollout = _record(
+            spec,
+            proxy,
+            checkpoint,
+            out_dir,
+            environment,
+            f"clip-{name.replace(' ', '-')}",
+            [*pushes, "--seconds", repr(seconds)],
+        )
+        if rollout is None:
+            return False
+        errors[name] = tracking_error(reference, rollout)
+    (out_dir / "tracking.json").write_text(
+        "{"
+        + ",\n".join(f'"{name}": {entry.model_dump_json()}' for name, entry in errors.items())
+        + "}\n",
+        encoding="utf-8",
+    )
+    print(
+        f"Tracking       one Rollout over the clip's {seconds:g} s from its start, the env the "
+        "Rollout rule chooses, against the ReferenceMotion frame by frame"
+    )
+    for name, entry in errors.items():
+        print(
+            f"  {name}: joint error mean {math.degrees(entry.mean_joint_error_rad):.1f} deg "
+            f"(worst frame {math.degrees(entry.worst_frame_joint_error_rad):.1f}), root drift "
+            f"mean {entry.mean_root_drift_m * 100:.1f} cm, largest "
+            f"{entry.largest_root_drift_m * 100:.1f} cm at frame {entry.largest_root_drift_frame}, "
+            f"{entry.final_root_drift_m * 100:.1f} cm at the end, root turned "
+            f"{math.degrees(entry.mean_root_turn_rad):.1f} deg on average"
+        )
     return True
 
 

@@ -169,3 +169,59 @@ def _verdict(matched_share: float, visited: int, jumps: int, frames: int, fps: i
     if visited <= reachable / 4 and jumps >= 2:
         return "loops a fragment"
     return "neither"
+
+
+class TrackingError(Frozen):
+    """How far a Rollout is from its ReferenceMotion frame by frame, both from the clip's start
+    (D1). AMP holds no phase with the clip, so its numbers say how far a Policy that only keeps
+    the style ends up from the choreography."""
+
+    frames: PositiveInt
+    """Frames compared: the shorter of the two."""
+    mean_joint_error_rad: NonNegativeFloat
+    """The absolute difference of DOF positions, averaged over the DOFs and the frames."""
+    worst_frame_joint_error_rad: NonNegativeFloat
+    """The largest one-frame average over the DOFs."""
+    mean_root_drift_m: NonNegativeFloat
+    """The horizontal distance between the two reference bodies, averaged over the frames."""
+    largest_root_drift_m: NonNegativeFloat
+    largest_root_drift_frame: NonNegativeInt
+    final_root_drift_m: NonNegativeFloat
+    mean_root_turn_rad: NonNegativeFloat
+    """The angle between the two reference bodies' orientations, averaged over the frames."""
+
+
+def tracking_error(reference: Clip, rollout: Clip) -> TrackingError:
+    """The two name their DOFs in different orders: the ReferenceMotion in the stock clip's, a
+    Rollout in the articulation's."""
+    if set(reference.dof_names) != set(rollout.dof_names) or reference.fps != rollout.fps:
+        raise ValueError("the Rollout and the ReferenceMotion differ in DOFs or frame rate")
+    frames = min(reference.frames, rollout.frames)
+    theirs = reference.body_names.index(REFERENCE_BODY)
+    ours = rollout.body_names.index(REFERENCE_BODY)
+    order = [rollout.dof_names.index(name) for name in reference.dof_names]
+    joint = np.abs(
+        np.asarray(rollout.dof_positions[:frames])[:, order]
+        - np.asarray(reference.dof_positions[:frames])
+    ).mean(axis=1)
+    offsets = (
+        np.asarray(rollout.body_positions[:frames])[:, ours]
+        - np.asarray(reference.body_positions[:frames])[:, theirs]
+    )
+    drift = np.linalg.norm(offsets[:, :2], axis=1)
+    turns = [
+        g.rotation_angle(
+            reference.body_rotations[frame][theirs], rollout.body_rotations[frame][ours]
+        )
+        for frame in range(frames)
+    ]
+    return TrackingError(
+        frames=frames,
+        mean_joint_error_rad=float(joint.mean()),
+        worst_frame_joint_error_rad=float(joint.max()),
+        mean_root_drift_m=float(drift.mean()),
+        largest_root_drift_m=float(drift.max()),
+        largest_root_drift_frame=int(drift.argmax()),
+        final_root_drift_m=float(drift[-1]),
+        mean_root_turn_rad=float(np.mean(turns)),
+    )

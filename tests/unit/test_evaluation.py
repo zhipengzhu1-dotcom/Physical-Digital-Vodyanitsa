@@ -12,6 +12,7 @@ from rig2sim.core.evaluation import (
     UPRIGHT_RULE,
     Evaluation,
     judge_evaluation,
+    upright_by_start,
 )
 
 
@@ -36,7 +37,10 @@ def evaluation(**changes: Any) -> Evaluation:
         "at_effort_limit_share": {"right_knee": 0.1},
         "limit_rule": "share of samples at a limit while upright",
     }
-    return Evaluation(**(fields | changes))
+    merged = fields | changes
+    upright = min(merged["upright_envs"], merged["envs"])
+    merged.setdefault("fell_at_step", (None,) * upright + (120,) * (merged["envs"] - upright))
+    return Evaluation(**merged)
 
 
 def test_result_round_trips_through_json() -> None:
@@ -70,3 +74,16 @@ def test_m4_fails_under_80_percent_upright_under_pushes() -> None:
 def test_m4_judges_only_the_measurement_with_pushes() -> None:
     with pytest.raises(ValueError, match="with pushes"):
         judge_evaluation(evaluation(pushes=False, pushes_applied=0))
+
+
+def test_the_upright_share_is_read_by_start_time() -> None:
+    """Env i starts at i*T/N, so the last envs start near the clip's end."""
+    result = evaluation(fell_at_step=(None,) * 215 + (120,) * 41)
+    early, middle, late = upright_by_start(result)
+    assert (early, middle) == (1.0, 1.0)
+    assert late == pytest.approx(1 - 41 / 85)
+
+
+def test_falls_that_do_not_add_up_to_the_count_are_refused() -> None:
+    with pytest.raises(ValidationError):
+        evaluation(fell_at_step=(None,) * 256)

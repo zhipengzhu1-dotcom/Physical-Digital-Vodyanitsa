@@ -98,6 +98,7 @@ def main() -> None:
         steps = round(EVALUATION_SECONDS / task.step_dt)
         upright = torch.ones(task.num_envs, dtype=torch.bool, device=task.device)
         reset = torch.zeros(task.num_envs, dtype=torch.bool, device=task.device)
+        fell_at = torch.full((task.num_envs,), -1, dtype=torch.long, device=task.device)
         next_push = uniform(PUSH_INTERVAL_S, task.num_envs)
         applied = 0
         joints = robot.data.joint_names
@@ -121,6 +122,7 @@ def main() -> None:
                 reset |= (terminated | truncated).view(-1)
                 height = robot.data.body_pos_w.torch[:, task.ref_body_index, 2]
                 upright &= height >= env_cfg.termination_height
+                fell_at[(fell_at < 0) & ~upright] = step
                 torque = robot.actuators.applied_effort.torch[upright].abs()
                 if len(torque):
                     torque_peak = torch.maximum(torque_peak, torque.max(dim=0).values)
@@ -147,6 +149,7 @@ def main() -> None:
             reference_body=env_cfg.reference_body,
             termination_height_m=env_cfg.termination_height,
             upright_envs=int(upright.sum()),
+            fell_at_step=tuple(None if step < 0 else step for step in fell_at.tolist()),
             pushes_applied=applied,
             initial_state_rule=INITIAL_STATE_RULE,
             upright_rule=UPRIGHT_RULE,
