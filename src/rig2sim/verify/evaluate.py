@@ -29,7 +29,7 @@ def run_evaluate(*, task: str, checkpoint: Path) -> int:
         else None
     )
     if proxy is not None:
-        trained_for = _policy_spec_hash(checkpoint)
+        trained_for = policy_spec_hash(checkpoint)
         if trained_for != proxy.spec_hash():
             named = (trained_for or "none")[:12]
             print(
@@ -93,7 +93,7 @@ def run_evaluate(*, task: str, checkpoint: Path) -> int:
     return 1 if failures else 0
 
 
-def _policy_spec_hash(checkpoint: Path) -> str | None:
+def policy_spec_hash(checkpoint: Path) -> str | None:
     """The PhysicsProxySpec hash in the task config Isaac Lab keeps beside the checkpoints."""
     env_yaml = checkpoint.parent.parent / "params" / "env.yaml"
     if not env_yaml.exists():
@@ -144,6 +144,7 @@ def _rollout(
             *("--algorithm", spec.algorithm),
             *("--checkpoint", str(checkpoint.resolve())),
             *("--out", str(rollout_file)),
+            *("--record", str(out_dir / "rollout.json")),
         ],
         cwd=out_dir,
         environment=environment,

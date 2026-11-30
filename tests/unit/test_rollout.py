@@ -3,10 +3,18 @@
 import math
 
 import pytest
+from pydantic import ValidationError
 
 from rig2sim.core import geometry as g
 from rig2sim.core.motion import Clip
-from rig2sim.core.rollout import COVERAGE_DISTANCE_M, coverage
+from rig2sim.core.rollout import (
+    COVERAGE_DISTANCE_M,
+    ENV_CHOICE_RULE,
+    INITIAL_STATE_RULE,
+    RolloutRecord,
+    choose_env,
+    coverage,
+)
 
 FRAMES = 451
 FPS = 30
@@ -88,3 +96,31 @@ def test_a_rollout_in_other_poses_matches_too_little_to_say() -> None:
     assert measured.matched_share == 0.0
     assert measured.covered_share == 0.0
     assert measured.verdict == "too few matches"
+
+
+def test_the_env_rule_keeps_the_upright_env_pushed_hardest_and_ties_go_low() -> None:
+    assert choose_env([True, False, True, True], [0.5, 2.0, 0.9, 0.9]) == 2
+    assert choose_env([True, True], [0.0, 0.0]) == 0
+    assert choose_env([False, False], [1.0, 2.0]) is None
+
+
+def record(chosen: int, pushes_on: bool = True) -> dict[str, object]:
+    return {
+        "task_id": "task",
+        "checkpoint": "agent.pt",
+        "spec_hash": "0" * 64,
+        "pushes_on": pushes_on,
+        "candidates": 3,
+        "initial_state_rule": INITIAL_STATE_RULE,
+        "env_choice_rule": ENV_CHOICE_RULE,
+        "upright": (True, False, True),
+        "push_speed_totals_m_s": (0.2, 0.9, 0.4),
+        "chosen_env": chosen,
+        "pushes": ({"step": 10, "speed_m_s": 0.4, "direction_rad": 1.0},) if pushes_on else (),
+    }
+
+
+def test_a_rollout_record_holds_only_the_env_the_rule_chooses() -> None:
+    assert RolloutRecord.model_validate(record(2)).chosen_env == 2
+    with pytest.raises(ValidationError, match="not the one the rule chooses"):
+        RolloutRecord.model_validate(record(1))

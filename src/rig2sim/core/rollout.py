@@ -1,4 +1,5 @@
-"""How much of its ReferenceMotion a Rollout covers (M4, user, 2026-11-30).
+"""A Rollout: how it is recorded and chosen (M5, user, 2026-11-30), and how much of its
+ReferenceMotion it covers (M4, user, 2026-11-30).
 
 A Rollout is kept in the ReferenceMotion's own form, a MotionLoader .npz with the PhysicsProxySpec
 hash in it (INV-09), so the two compare frame by frame. A pose is every Link's position relative
@@ -7,10 +8,12 @@ count. Two poses lie the mean Link distance apart.
 """
 
 import math
+from collections.abc import Sequence
 from typing import Final, Literal
 
 import numpy as np
 from numpy.typing import NDArray
+from pydantic import NonNegativeFloat, NonNegativeInt, PositiveInt, model_validator
 
 from rig2sim.core import geometry as g
 from rig2sim.core.motion import Clip
@@ -29,6 +32,64 @@ BACKWARD_JUMP_S: Final = 1 / 3
 than the last matched one's jumps back: the Rollout started a stretch of the clip again."""
 
 Verdict = Literal["moves through the clip", "loops a fragment", "neither", "too few matches"]
+
+ROLLOUT_CANDIDATE_ENVS: Final = 16
+"""Envs a Rollout records at once, so that one can be chosen by ENV_CHOICE_RULE."""
+INITIAL_STATE_RULE: Final = (
+    "Every candidate env starts from the task's ReferenceMotion at time 0, in the pose and "
+    "velocities the task's own reset takes from that time, on the nominal body, standing on the "
+    "ground: the 0.15 m the task lifts the body by at a reset in training is left out."
+)
+ENV_CHOICE_RULE: Final = (
+    "Of the candidate envs whose reference body stays at or above the task's termination height "
+    "at every control step, the one whose pushes added the most horizontal speed in total; ties "
+    "go to the lowest index, so without pushes it is the first upright env."
+)
+
+
+def choose_env(upright: Sequence[bool], push_speed_totals_m_s: Sequence[float]) -> int | None:
+    """ENV_CHOICE_RULE. None when no env stayed upright."""
+    standing = [env for env, stood in enumerate(upright) if stood]
+    if not standing:
+        return None
+    return max(standing, key=lambda env: (push_speed_totals_m_s[env], -env))
+
+
+class Push(Frozen):
+    step: NonNegativeInt
+    """The control step before which the push was applied; frame `step` is the first after it."""
+    speed_m_s: NonNegativeFloat
+    direction_rad: float
+    """Of the added horizontal velocity, from +x towards +y, in the proxy's world frame."""
+
+
+class RolloutRecord(Frozen):
+    """What chose a Rollout, beside its .npz. Written by sim/rollout.py."""
+
+    task_id: str
+    checkpoint: str
+    spec_hash: str
+    pushes_on: bool
+    candidates: PositiveInt
+    initial_state_rule: str
+    env_choice_rule: str
+    upright: tuple[bool, ...]
+    push_speed_totals_m_s: tuple[NonNegativeFloat, ...]
+    chosen_env: NonNegativeInt
+    pushes: tuple[Push, ...]
+    """The chosen env's."""
+
+    @model_validator(mode="after")
+    def _chosen_by_the_rule(self) -> "RolloutRecord":
+        if len(self.upright) != self.candidates or len(self.push_speed_totals_m_s) != len(
+            self.upright
+        ):
+            raise ValueError(f"{self.candidates} candidates, but not one result for each")
+        if choose_env(self.upright, self.push_speed_totals_m_s) != self.chosen_env:
+            raise ValueError(f"env {self.chosen_env} is not the one the rule chooses")
+        if not self.pushes_on and self.pushes:
+            raise ValueError("pushes in a Rollout without pushes")
+        return self
 
 
 class Coverage(Frozen):

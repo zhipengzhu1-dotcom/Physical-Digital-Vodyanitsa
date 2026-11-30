@@ -82,6 +82,10 @@ class AmpEnvCfg(DirectRLEnvCfg):
 
     early_termination = True
     termination_height = 0.5
+    reset_lift_m: float = 0.15
+    """How far above the ReferenceMotion's pose a reset places the body. The stock task lifts it
+    0.15 m, clear of the ground, and training keeps that. A Rollout sets 0 so that its first frame
+    is the ReferenceMotion's, standing on the ground."""
 
     motion_file: str = MISSING
     spec_hash: str | None = None
